@@ -29,12 +29,14 @@ const npmPrefix = process.platform === 'win32' ? [path.join(path.dirname(process
 function run(command, args, cwd = consumer, expectedStatus = 0) {
   const result = spawnSync(command, args, { cwd, env: process.env, encoding: 'utf8' });
   assert.equal(result.status, expectedStatus, `${command} ${args.join(' ')}\n${result.stdout}\n${result.stderr}`);
-  return result.stdout + result.stderr;
+  return result;
 }
 try {
   await cp(path.join(root, 'tests/fixtures/minimal-consumer'), consumer, { recursive: true });
   await mkdir(path.join(consumer, 'vendor'));
-  const packed = JSON.parse(run(npm, [...npmPrefix, 'pack', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')], path.join(root, 'packages/still')))[0];
+  // Exercise npm's stderr logging alongside its machine-readable stdout on every run.
+  const pack = run(npm, [...npmPrefix, 'pack', '--loglevel=info', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')], path.join(root, 'packages/still'));
+  const [packed] = JSON.parse(pack.stdout);
   await writeFile(path.join(consumer, 'package.json'), JSON.stringify({ name: 'still-component-types-consumer', private: true, type: 'module', dependencies: { [name]: 'file:vendor/' + packed.filename, astro: '7.3.5' }, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } }));
   run(npm, [...npmPrefix, 'install', '--ignore-scripts', '--no-audit', '--no-fund']);
   const installed = path.join(consumer, 'node_modules', name);
@@ -67,12 +69,13 @@ try {
   for (const [key, target] of components) original.exports[key] = target.default;
   await writeFile(manifestPath, JSON.stringify(original));
   try {
-    const diagnostics = run(process.execPath, [tsc, '--noEmit'], consumer, 2);
+    const { stdout, stderr } = run(process.execPath, [tsc, '--noEmit'], consumer, 2);
+    const diagnostics = stdout + stderr;
     for (const subpath of Object.keys(cases)) assert(diagnostics.includes(`Cannot find module '${name}/${subpath}'`), diagnostics);
     assert.equal((diagnostics.match(/TS2307/g) || []).length, 12, diagnostics);
     assert.equal((diagnostics.match(/TS2578/g) || []).length, 12, diagnostics);
     console.log('Original export-map control: 12 TS2307 import failures and 12 unused negative-prop directives.');
   } finally { await writeFile(manifestPath, JSON.stringify(manifest)); }
   run(process.execPath, [tsc, '--noEmit']);
-  console.log(JSON.stringify({ sourceCommit: run('git', ['rev-parse', 'HEAD'], root).trim(), node: process.version, archiveSha256: createHash('sha256').update(await readFile(path.join(consumer, 'vendor', packed.filename))).digest('hex'), components: components.length, bundler: 'passed', nodeNext: 'passed', negativeProps: 'passed', astroCheck: 'passed', astroBuild: 'passed', runtimeResolution: 'passed', privateSubpaths: 'rejected', originalExportMap: 'failure confirmed', restoredCandidate: 'passed' }, null, 2));
+  console.log(JSON.stringify({ sourceCommit: run('git', ['rev-parse', 'HEAD'], root).stdout.trim(), node: process.version, archiveSha256: createHash('sha256').update(await readFile(path.join(consumer, 'vendor', packed.filename))).digest('hex'), components: components.length, bundler: 'passed', nodeNext: 'passed', negativeProps: 'passed', astroCheck: 'passed', astroBuild: 'passed', runtimeResolution: 'passed', privateSubpaths: 'rejected', originalExportMap: 'failure confirmed', restoredCandidate: 'passed' }, null, 2));
 } finally { await rm(temporary, { recursive: true, force: true }); }
