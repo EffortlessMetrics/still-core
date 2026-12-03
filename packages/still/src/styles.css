@@ -465,3 +465,8 @@ h1, h2, h3 { overflow-wrap: anywhere; }
 .still-header-controls { display: flex; justify-content: flex-end; align-items: center; }
 .still-header-controls button { font: inherit; font-size: 1.25rem; color: var(--accent); border: 1px solid var(--line); padding: 8px 10px; background: var(--surface); cursor: pointer; }
 @media (max-width: 760px) { .still-header-controls { margin-top: 12px; justify-content: flex-start; } }
+
+/* Reserve the 3px outline plus its 5px offset as wide-screen text grows. */
+@media (min-width: 1101px) {
+  header { padding-top: 8px; padding-bottom: 8px; }
+}
