@@ -5,11 +5,11 @@ import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { chromium } from '@playwright/test';
-import { assertPropRejections, assertReviewedExports, assertHistoricalExports } from './minimal-consumer-contract.mjs';
+import { assertConsumerUpgradeScope, assertPropRejections, assertReviewedExports, assertHistoricalExports } from './minimal-consumer-contract.mjs';
 import { compatibleOutput } from './compatible-output.mjs';
 import { layoutReferenceOutput } from './layout-runtime-delta.mjs';
 import { themeConfiguration } from './layout-theme-browser.mjs';
-import { authenticateArchive, fixture, root, stillName, sha256, json, run, snapshot } from './upgrade-fixture.mjs';
+import { authenticateArchive, fixture, root, stillName, sha256, json, run, hashFiles, snapshot } from './upgrade-fixture.mjs';
 
 const invalidProps = {
   layout: '<Component description="Contract" origin="https://example.invalid" />', // required title
@@ -133,7 +133,7 @@ async function browserContract(supportsDividers, themeStorageFixed) {
 }
 
 async function qualify(version, archive, expectedFiles, reviewedExports, supportsDividers, themeStorageFixed = false) {
-  const frozen = await snapshot(consumer);
+  const frozen = await snapshot(consumer, { ignoreGenerated: true });
   run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
   const installed = path.join(consumer, 'node_modules', stillName);
   assert((await realpath(installed)).startsWith((await realpath(consumer)) + path.sep), 'No producer workspace link');
@@ -163,7 +163,7 @@ async function qualify(version, archive, expectedFiles, reviewedExports, support
   } finally { await rm(negative, { recursive: true, force: true }); }
   run('npm', ['run', 'build'], consumer);
   const browserReport = await browserContract(supportsDividers, themeStorageFixed);
-  assert.deepEqual(await snapshot(consumer), frozen, 'Qualification must preserve consumer source, pins and lock');
+  assert.deepEqual(await snapshot(consumer, { ignoreGenerated: true }), frozen, 'Qualification must preserve consumer source, pins and lock');
   return { version, archiveSha256: sha256(await readFile(archive)), output: await compatibleOutput(path.join(consumer, 'dist')), install: 'passed', exports: 'passed', payload: 'passed', validTypes: 'passed', invalidTypes: 'passed', browserAssetsRuntime: 'passed', dividers: supportsDividers ? 'passed' : 'missing control confirmed', ...browserReport };
 }
 
@@ -181,7 +181,7 @@ try {
   const components = Object.entries(currentManifest.exports).filter(([, entry]) => (typeof entry === 'string' ? entry : entry.default).endsWith('.astro')).map(([name]) => name.slice(2)).sort();
   assert.deepEqual(Object.keys(invalidProps).sort(), components, 'Every current component requires an explicit invalid-prop case');
   const baseline = await qualify('0.2.0', path.join(consumer, historical), provenance.historicalStill.files, historicalManifest.exports, false);
-  const before = await snapshot(consumer);
+  const before = await snapshot(consumer, { ignoreGenerated: true });
   const beforeLock = await json(path.join(consumer, 'package-lock.json'));
   const packed = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')], path.join(root, 'packages/still'), process.env, true))[0];
   const expected = (await json(path.join(root, 'source-files.json'))).filter(file => file.startsWith('packages/still/')).map(file => file.slice(15)).sort();
@@ -195,11 +195,9 @@ try {
   beforeLock.packages[''].dependencies[stillName] = newLock.packages[''].dependencies[stillName];
   beforeLock.packages['node_modules/' + stillName] = newLock.packages['node_modules/' + stillName];
   assert.deepEqual(newLock, beforeLock, 'Only Still lock entries change');
-  const after = await snapshot(consumer);
-  assert.deepEqual(Object.keys(before).filter(file => before[file] !== after[file]).sort(), ['package-lock.json', 'package.json']);
-  assert.deepEqual(Object.keys(after).filter(file => !(file in before)), [current]);
-  const currentFiles = {};
-  for (const file of expected) currentFiles[file] = sha256(await readFile(path.join(root, 'packages/still', file)));
+  const after = await snapshot(consumer, { ignoreGenerated: true });
+  assertConsumerUpgradeScope(before, after, current);
+  const currentFiles = await hashFiles(path.join(root, 'packages/still'), expected);
   const candidate = await qualify(packed.version, path.join(consumer, current), currentFiles, currentManifest.exports, true, true);
   const historicalLayout = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Layout.astro']);
   const historicalHeader = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Header.astro']);
