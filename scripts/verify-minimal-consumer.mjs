@@ -2,21 +2,15 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, copyFile, cp, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { chromium } from '@playwright/test';
-import { assertPropRejections } from './minimal-consumer-contract.mjs';
+import { assertConsumerUpgradeScope, assertPropRejections, assertReviewedExports, assertHistoricalExports } from './minimal-consumer-contract.mjs';
 import { compatibleOutput } from './compatible-output.mjs';
-import { authenticateArchive, fixture, root, stillName, sha256, json, run, snapshot } from './upgrade-fixture.mjs';
+import { layoutReferenceOutput } from './layout-runtime-delta.mjs';
+import { themeConfiguration } from './layout-theme-browser.mjs';
+import { authenticateArchive, fixture, root, stillName, sha256, json, run, hashFiles, snapshot } from './upgrade-fixture.mjs';
 
-// This consumer is authored independently; no starter source or adapter is copied.
-const exports = {
-  './layout': './src/Layout.astro', './header': './src/Header.astro', './footer': './src/Footer.astro',
-  './page': './src/Page.astro', './opening': './src/Opening.astro', './section': './src/Section.astro',
-  './offer-grid': './src/OfferGrid.astro', './offer': './src/Offer.astro', './action': './src/Action.astro',
-  './service-page': './src/ServicePage.astro', './service-columns': './src/ServiceColumns.astro',
-  './service-offer': './src/ServiceOffer.astro', './styles.css': './src/styles.css', './package.json': './package.json',
-};
 const invalidProps = {
   layout: '<Component description="Contract" origin="https://example.invalid" />', // required title
   header: '<Component brand={123} />', footer: '<Component label={123} />',
@@ -89,7 +83,7 @@ async function dividerContract(browser, base, supportsDividers) {
   return geometry;
 }
 
-async function browserContract(supportsDividers) {
+async function browserContract(supportsDividers, themeStorageFixed) {
   const dist = path.join(consumer, 'dist');
   const server = createServer(async (request, response) => {
     try {
@@ -112,6 +106,7 @@ async function browserContract(supportsDividers) {
     page.on('requestfailed', request => failures.push(request.url()));
     page.on('response', response => { if (!response.ok()) failures.push(`${response.status()} ${response.url()}`); });
     const base = `http://127.0.0.1:${server.address().port}`;
+    const themeKeys = await themeConfiguration(browser, base, themeStorageFixed);
     await page.goto(base + '/', { waitUntil: 'networkidle' });
     assert.equal(await page.locator('main').getAttribute('id'), 'reader');
     assert.equal(await page.locator('body').evaluate(element => getComputedStyle(element).fontSize), '22px');
@@ -130,44 +125,45 @@ async function browserContract(supportsDividers) {
     assert.equal(await page.locator('.package-column > p').first().textContent(), 'Consumer description');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(failures, [], 'Consumer asset and runtime requests must succeed');
-    return { browserVersion: browser.version(), defaultGeometry: await dividerContract(browser, base, supportsDividers) };
+    return { themeKeys, browserVersion: browser.version(), defaultGeometry: await dividerContract(browser, base, supportsDividers) };
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
   }
 }
 
-async function qualify(version, archive, expectedFiles, supportsDividers) {
-  const frozen = await snapshot(consumer);
+async function qualify(version, archive, expectedFiles, reviewedExports, supportsDividers, themeStorageFixed = false) {
+  const frozen = await snapshot(consumer, { ignoreGenerated: true });
   run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
   const installed = path.join(consumer, 'node_modules', stillName);
   assert((await realpath(installed)).startsWith((await realpath(consumer)) + path.sep), 'No producer workspace link');
   const manifest = await json(path.join(installed, 'package.json'));
   assert.equal(manifest.version, version);
-  assert.deepEqual(manifest.exports, exports, 'Stable public export contract');
+  assertReviewedExports(manifest.exports, reviewedExports);
   assert.equal(manifest.dependencies, undefined, 'Astro is the only runtime peer; no hidden runtime dependencies');
   assert.deepEqual(manifest.peerDependencies, { astro: '^7.3.5' });
   assert.deepEqual(await snapshot(installed), expectedFiles, 'Exact installed payload and assets');
-  const resolver = `import assert from 'node:assert/strict';\n${Object.keys(exports).map(name => `assert(import.meta.resolve(${JSON.stringify(stillName + name.slice(1))}).startsWith(new URL('./node_modules/', import.meta.url).href));`).join('\n')}\nassert.throws(() => import.meta.resolve('${stillName}/src/Layout.astro'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });`;
+  const resolver = `import assert from 'node:assert/strict';\n${Object.keys(reviewedExports).map(name => `assert(import.meta.resolve(${JSON.stringify(stillName + name.slice(1))}).startsWith(new URL('./node_modules/', import.meta.url).href));`).join('\n')}\nassert.throws(() => import.meta.resolve('${stillName}/src/Layout.astro'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });`;
   await writeFile(path.join(consumer, 'resolve.mjs'), resolver);
   run(process.execPath, ['resolve.mjs'], consumer);
   await rm(path.join(consumer, 'resolve.mjs'));
   run('npm', ['run', 'check'], consumer);
   const negative = path.join(consumer, 'src/pages/invalid');
   await mkdir(negative);
+  const negativeNames = Object.keys(invalidProps).filter(name => Object.hasOwn(reviewedExports, './' + name));
   try {
-    for (const [name, markup] of Object.entries(invalidProps)) await writeFile(path.join(negative, name + '.astro'), `---\nimport Component from '${stillName}/${name}';\n---\n${markup}\n`);
+    for (const name of negativeNames) { const markup = invalidProps[name]; await writeFile(path.join(negative, name + '.astro'), `---\nimport Component from '${stillName}/${name}';\n---\n${markup}\n`); }
     const command = process.platform === 'win32' ? process.execPath : 'npm';
     const args = process.platform === 'win32' ? [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'), 'run', 'check'] : ['run', 'check'];
     const result = spawnSync(command, args, { cwd: consumer, env: process.env, encoding: 'utf8' });
     const diagnostics = (result.stdout + result.stderr).replace(/\x1b\[[0-9;]*m/g, '');
     assert.equal(result.status, 1, 'Invalid props must fail type checking: ' + diagnostics);
-    assertPropRejections(diagnostics, Object.keys(invalidProps));
-    console.log(`Rejected invalid props on all 12 installed components (${version}).`);
+    assertPropRejections(diagnostics, negativeNames);
+    console.log(`Rejected invalid props on all ${negativeNames.length} installed components (${version}).`);
   } finally { await rm(negative, { recursive: true, force: true }); }
   run('npm', ['run', 'build'], consumer);
-  const browserReport = await browserContract(supportsDividers);
-  assert.deepEqual(await snapshot(consumer), frozen, 'Qualification must preserve consumer source, pins and lock');
+  const browserReport = await browserContract(supportsDividers, themeStorageFixed);
+  assert.deepEqual(await snapshot(consumer, { ignoreGenerated: true }), frozen, 'Qualification must preserve consumer source, pins and lock');
   return { version, archiveSha256: sha256(await readFile(archive)), output: await compatibleOutput(path.join(consumer, 'dist')), install: 'passed', exports: 'passed', payload: 'passed', validTypes: 'passed', invalidTypes: 'passed', browserAssetsRuntime: 'passed', dividers: supportsDividers ? 'passed' : 'missing control confirmed', ...browserReport };
 }
 
@@ -179,8 +175,13 @@ try {
   const manifest = { name: 'independent-still-consumer', private: true, type: 'module', license: 'UNLICENSED', scripts: { check: 'astro check', build: 'astro build' }, dependencies: { [stillName]: 'file:' + historical, astro: '7.3.5' }, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } };
   await writeFile(path.join(consumer, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
-  const baseline = await qualify('0.2.0', path.join(consumer, historical), provenance.historicalStill.files, false);
-  const before = await snapshot(consumer);
+  const historicalManifest = JSON.parse(execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/package.json'], { encoding: 'utf8' }));
+  const currentManifest = await json(path.join(root, 'packages/still/package.json'));
+  assertHistoricalExports(currentManifest.exports, historicalManifest.exports);
+  const components = Object.entries(currentManifest.exports).filter(([, entry]) => (typeof entry === 'string' ? entry : entry.default).endsWith('.astro')).map(([name]) => name.slice(2)).sort();
+  assert.deepEqual(Object.keys(invalidProps).sort(), components, 'Every current component requires an explicit invalid-prop case');
+  const baseline = await qualify('0.2.0', path.join(consumer, historical), provenance.historicalStill.files, historicalManifest.exports, false);
+  const before = await snapshot(consumer, { ignoreGenerated: true });
   const beforeLock = await json(path.join(consumer, 'package-lock.json'));
   const packed = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')], path.join(root, 'packages/still'), process.env, true))[0];
   const expected = (await json(path.join(root, 'source-files.json'))).filter(file => file.startsWith('packages/still/')).map(file => file.slice(15)).sort();
@@ -194,14 +195,16 @@ try {
   beforeLock.packages[''].dependencies[stillName] = newLock.packages[''].dependencies[stillName];
   beforeLock.packages['node_modules/' + stillName] = newLock.packages['node_modules/' + stillName];
   assert.deepEqual(newLock, beforeLock, 'Only Still lock entries change');
-  const after = await snapshot(consumer);
-  assert.deepEqual(Object.keys(before).filter(file => before[file] !== after[file]).sort(), ['package-lock.json', 'package.json']);
-  assert.deepEqual(Object.keys(after).filter(file => !(file in before)), [current]);
-  const currentFiles = {};
-  for (const file of expected) currentFiles[file] = sha256(await readFile(path.join(root, 'packages/still', file)));
-  const candidate = await qualify(packed.version, path.join(consumer, current), currentFiles, true);
-  assert.deepEqual(candidate.output, baseline.output, 'Only bundled CSS bytes and their exact HTML URLs may change');
+  const after = await snapshot(consumer, { ignoreGenerated: true });
+  assertConsumerUpgradeScope(before, after, current);
+  const currentFiles = await hashFiles(path.join(root, 'packages/still'), expected);
+  const candidate = await qualify(packed.version, path.join(consumer, current), currentFiles, currentManifest.exports, true, true);
+  const historicalLayout = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Layout.astro']);
+  const historicalHeader = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Header.astro']);
+  const reference = await layoutReferenceOutput(consumer, historicalLayout, historicalHeader);
+  assert.notDeepEqual(candidate.output, reference.output, 'Production runtime delta must remain visible in output evidence');
+  assert.deepEqual(reference.output, baseline.output, 'Only bundled CSS bytes and their exact HTML URLs may change');
   assert.deepEqual(candidate.defaultGeometry, baseline.defaultGeometry, 'Default columns, cards, footer, actions and prices remain unchanged');
   for (const report of [baseline, candidate]) { report.defaultGeometrySha256 = sha256(Buffer.from(JSON.stringify(report.defaultGeometry))); delete report.defaultGeometry; }
-  console.log(JSON.stringify({ sourceCommit: run('git', ['rev-parse', 'HEAD'], root, process.env, true).trim(), node: process.version, browser: process.env.STILL_BROWSER_EXECUTABLE || 'Playwright bundled Chromium', baseline, candidate, dependencyLockOnlyUpgrade: 'passed', stylesheetOnlyOutputChange: 'passed', defaultCompositionParity: 'passed' }, null, 2));
+  console.log(JSON.stringify({ sourceCommit: run('git', ['rev-parse', 'HEAD'], root, process.env, true).trim(), node: process.version, browser: process.env.STILL_BROWSER_EXECUTABLE || 'Playwright bundled Chromium', baseline, candidate, layoutRuntimeDelta: reference.source, headerRuntimeDelta: reference.headerSource, productionOutputRestoration: 'passed', dependencyLockOnlyUpgrade: 'passed', historicalReferenceStylesheetOnlyOutputChange: 'passed', defaultCompositionParity: 'passed' }, null, 2));
 } finally { await rm(temporary, { recursive: true, force: true }); }

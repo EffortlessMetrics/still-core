@@ -3,8 +3,10 @@ import { mkdtemp, mkdir, readFile, writeFile, copyFile, cp, rm } from 'node:fs/p
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { authenticateFixture, fixture, root, stillName, sha256, integrity, json, run, snapshot, assertUpgradeScope, verifyInstalled } from './upgrade-fixture.mjs';
+import { authenticateFixture, fixture, root, stillName, sha256, integrity, json, run, hashFiles, snapshot, assertUpgradeScope, verifyInstalled, frozenRelocationFiles } from './upgrade-fixture.mjs';
 import { compatibleOutput } from './compatible-output.mjs';
+import { assertHistoricalExports, assertHistoricalRuntime } from './minimal-consumer-contract.mjs';
+import { assertLayoutRuntimeDelta, assertHeaderRuntimeDelta, layoutReferenceOutput } from './layout-runtime-delta.mjs';
 
 const provenance = await authenticateFixture();
 run(process.execPath, ['scripts/audit-boundary.mjs'], root);
@@ -16,7 +18,7 @@ try {
   await mkdir(baseline);
   run('tar', ['-xf', path.join(fixture, provenance.starter.archive), '-C', baseline], root);
   const archivedDelivery = await json(path.join(baseline, 'STARTER-DELIVERY.json'));
-  const original = await snapshot(baseline);
+  const original = await snapshot(baseline, { ignoreGenerated: true });
   const historicalFile = 'vendor/effortlessmetrics-still-0.2.0.tgz';
   await copyFile(path.join(fixture, provenance.historicalStill.archive), path.join(baseline, historicalFile));
 
@@ -43,7 +45,7 @@ try {
   }
 
   await pin(baseline, historicalFile, '0.2.0', provenance.historicalStill.commit);
-  assertUpgradeScope(original, await snapshot(baseline), historicalFile);
+  assertUpgradeScope(original, await snapshot(baseline, { ignoreGenerated: true }), historicalFile);
   await cp(baseline, relocated, { recursive: true });
   const relocationFile = archivedDelivery.archives[stillName].file;
   await pin(relocated, relocationFile, '0.2.1', archivedDelivery.sourceCommits['still-core']);
@@ -60,8 +62,8 @@ try {
   await pin(candidate, freshFile, packed.version, run('git', ['rev-parse', 'HEAD'], root, process.env, true).trim());
   const expectedFiles = (await json(path.join(root, 'source-files.json'))).filter(file => file.startsWith('packages/still/')).map(file => file.slice(15)).sort();
   assert.deepEqual(packed.files.map(file => file.path).sort(), expectedFiles, 'Exact producer payload allowlist');
-  const before = await snapshot(baseline);
-  const after = await snapshot(candidate);
+  const before = await snapshot(baseline, { ignoreGenerated: true });
+  const after = await snapshot(candidate, { ignoreGenerated: true });
   assertUpgradeScope(before, after, freshFile);
   const oldManifest = await json(path.join(baseline, 'package.json'));
   const newManifest = await json(path.join(candidate, 'package.json'));
@@ -78,36 +80,39 @@ try {
   delete oldDelivery.sourceCommits.still;
   oldDelivery.sourceCommits['still-core'] = newDelivery.sourceCommits['still-core'];
   assert.deepEqual(oldDelivery, newDelivery, 'Unrelated delivery entries and configuration remain unchanged');
-  const candidateRecord = { sha256: sha256(await readFile(path.join(candidate, freshFile))), files: {} };
-  for (const file of expectedFiles) candidateRecord.files[file] = sha256(await readFile(path.join(root, 'packages/still', file)));
+  const candidateRecord = {
+    sha256: sha256(await readFile(path.join(candidate, freshFile))),
+    files: await hashFiles(path.join(root, 'packages/still'), expectedFiles),
+  };
   const relocationArchive = path.join(relocated, relocationFile);
-  const relocationRecord = { sha256: sha256(await readFile(relocationArchive)), files: {} };
+  const relocationRecord = { sha256: sha256(await readFile(relocationArchive)), files: Object.create(null) };
   assert.equal(relocationRecord.sha256, provenance.starter.files[relocationFile], 'Retained 0.2.1 archive is authenticated by frozen starter provenance');
-  for (const file of expectedFiles) relocationRecord.files[file] = sha256(execFileSync('tar', ['-xOf', relocationArchive, 'package/' + file]));
+  for (const file of frozenRelocationFiles(provenance)) relocationRecord.files[file] = sha256(execFileSync('tar', ['-xOf', relocationArchive, 'package/' + file]));
   const reports = [];
   for (const [name, consumer, record] of [['baseline', baseline, provenance.historicalStill], ['relocated', relocated, relocationRecord], ['candidate', candidate, candidateRecord]]) {
-    const frozen = await snapshot(consumer);
+    const frozen = await snapshot(consumer, { ignoreGenerated: true });
     run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
     const installed = await verifyInstalled(consumer, stillName, record);
     assert.equal(installed.manifest.repository.url, name === 'baseline' ? 'git+https://github.com/EffortlessMetrics/still.git' : 'git+https://github.com/EffortlessMetrics/still-core.git');
     assert.equal(installed.manifest.dependencies, undefined);
     for (const dependency of ['astromache', '@effortlessmetrics/astro-offline']) await verifyInstalled(consumer, dependency);
-    for (const [exportName, file] of Object.entries(installed.manifest.exports)) {
+    for (const [exportName, file] of Object.entries(installed.manifest.exports).flatMap(([name, target]) => (typeof target === 'string' ? [target] : Object.values(target)).map(file => [name, file]))) {
       assert.equal(sha256(await readFile(path.join(consumer, 'node_modules', stillName, file))), record.files[file.slice(2)], exportName);
     }
     const geometry = path.join(temporary, name + '-geometry.json');
     for (const script of ['check', 'build', 'verify:licenses', 'test:licenses']) run('npm', ['run', script], consumer);
     run('npm', ['run', 'test:browser'], root, { ...process.env, STILL_PACKED_CONSUMER: consumer, STILL_THIN_UPGRADE: '1', STILL_UPGRADE_SNAPSHOT: geometry });
-    assert.deepEqual(await snapshot(consumer), frozen, 'Frozen install and qualification must not rewrite source or lock');
+    assert.deepEqual(await snapshot(consumer, { ignoreGenerated: true }), frozen, 'Frozen install and qualification must not rewrite source or lock');
     reports.push({ name, version: installed.manifest.version, sha256: installed.sha256, install: 'passed', payload: 'passed', types: 'passed', build: 'passed', licenses: 'passed', browser: 'passed' });
   }
   const historicalManifest = JSON.parse(execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/package.json'], { encoding: 'utf8' }));
+  const historicalLayout = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Layout.astro']);
+  const historicalHeader = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Header.astro']);
+  const layoutDelta = assertLayoutRuntimeDelta(await readFile(path.join(root, 'packages/still/src/Layout.astro')), historicalLayout);
+  const headerDelta = assertHeaderRuntimeDelta(await readFile(path.join(root, 'packages/still/src/Header.astro')), historicalHeader);
   const currentManifest = await json(path.join(root, 'packages/still/package.json'));
-  assert.deepEqual(currentManifest.exports, historicalManifest.exports, 'Public exports remain unchanged');
-  for (const file of expectedFiles.filter(file => file.startsWith('src/'))) {
-    assert.equal(relocationRecord.files[file], provenance.historicalStill.files[file], 'Frozen relocation runtime payload unchanged: ' + file);
-    if (file !== 'src/styles.css') assert.equal(candidateRecord.files[file], provenance.historicalStill.files[file], 'Component runtime payload unchanged: ' + file);
-  }
+  assertHistoricalExports(currentManifest.exports, historicalManifest.exports);
+  assertHistoricalRuntime(candidateRecord.files, provenance.historicalStill.files, relocationRecord.files, { 'src/Layout.astro': layoutDelta, 'src/Header.astro': headerDelta });
   const historicalCss = execFileSync('tar', ['-xOf', relocationArchive, 'package/src/styles.css']);
   const currentCss = await readFile(path.join(root, 'packages/still/src/styles.css'));
   assert(currentCss.subarray(0, historicalCss.length).equals(historicalCss), 'Existing CSS bytes remain unchanged; divider rules are appended');
@@ -117,9 +122,12 @@ try {
   const output = await snapshot(path.join(candidate, 'dist'));
   const baselineOutput = await snapshot(path.join(baseline, 'dist'));
   assert.deepEqual(await snapshot(path.join(relocated, 'dist')), baselineOutput, 'Frozen 0.2.0-to-0.2.1 output and digest-derived worker remain byte-identical');
-  assert.deepEqual(await compatibleOutput(path.join(candidate, 'dist'), { worker: true }), await compatibleOutput(path.join(baseline, 'dist'), { worker: true }), 'Feature output changes only stylesheet bytes/URLs and the browser-qualified digest worker');
+  const productionCompatible = await compatibleOutput(path.join(candidate, 'dist'), { worker: true });
+  const reference = await layoutReferenceOutput(candidate, historicalLayout, historicalHeader, { worker: true });
+  assert.notDeepEqual(productionCompatible, reference.output, 'Production runtime delta must remain visible in output evidence');
+  assert.deepEqual(reference.output, await compatibleOutput(path.join(baseline, 'dist'), { worker: true }), 'Feature output changes only stylesheet bytes/URLs and the browser-qualified digest worker');
   assert.notEqual(output['reading-worker.js'], baselineOutput['reading-worker.js'], 'Changed CSS bytes must regenerate the output-digest worker');
-  console.log(JSON.stringify({ fixtureSource: provenance.starter.commit, historicalSource: provenance.historicalStill.commit, candidateSource: newDelivery.archives[stillName].sourceCommit, historicalArchiveMatchesAcceptedBusiness: provenance.historicalStill.matchesAcceptedBusinessArchive, reports, changed: ['package.json', 'STARTER-DELIVERY.json', 'package-lock.json'], addedArchive: freshFile, componentRuntimeAndExports: 'unchanged', existingCssPrefix: 'unchanged', runtimeFiles: expectedFiles.filter(file => file.startsWith('src/')).length, exports: Object.keys(currentManifest.exports).length, contentStyleGeometry: 'passed', geometrySha256: sha256(await readFile(geometryFile)), frozenRelocationOutputAndWorkerParity: 'passed', featureStylesheetAndDigestWorkerChange: 'passed', outputFiles: Object.keys(output).length, outputInventorySha256: sha256(Buffer.from(JSON.stringify(Object.entries(output).sort()))), workerSha256: output['reading-worker.js'], hostedAcceptance: 'not run', publication: 'not performed' }, null, 2));
+  console.log(JSON.stringify({ fixtureSource: provenance.starter.commit, historicalSource: provenance.historicalStill.commit, candidateSource: newDelivery.archives[stillName].sourceCommit, historicalArchiveMatchesAcceptedBusiness: provenance.historicalStill.matchesAcceptedBusinessArchive, reports, changed: ['package.json', 'STARTER-DELIVERY.json', 'package-lock.json'], addedArchive: freshFile, layoutRuntimeDelta: layoutDelta, headerRuntimeDelta: headerDelta, productionOutputRestoration: 'passed', historicalReferenceComponentRuntimeAndExports: 'unchanged', existingCssPrefix: 'unchanged', runtimeFiles: expectedFiles.filter(file => file.endsWith('.astro') || file.endsWith('.css')).length, exports: Object.keys(currentManifest.exports).length, contentStyleGeometry: 'passed', geometrySha256: sha256(await readFile(geometryFile)), frozenRelocationOutputAndWorkerParity: 'passed', historicalReferenceStylesheetAndDigestWorkerChange: 'passed', outputFiles: Object.keys(output).length, outputInventorySha256: sha256(Buffer.from(JSON.stringify(Object.entries(output).sort()))), workerSha256: output['reading-worker.js'], hostedAcceptance: 'not run', publication: 'not performed' }, null, 2));
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }

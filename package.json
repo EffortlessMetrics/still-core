@@ -16,10 +16,12 @@
     "verify:contract": "node scripts/verify-minimal-consumer.mjs",
     "verify:workers": "node scripts/verify-worker-transitions.mjs",
     "verify:upgrade": "node scripts/verify-thin-upgrade.mjs",
-    "starter:export": "node scripts/create-starter.mjs"
+    "starter:export": "node scripts/create-starter.mjs",
+    "verify:types": "node scripts/verify-component-types.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0"
+    "@playwright/test": "1.63.0",
+    "parse5": "8.0.1"
   },
   "engines": {
     "node": ">=24.19.0 <25"
