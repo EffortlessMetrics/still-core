@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; scroll-padding-bottom: 10px; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 body {
   margin: 0;
@@ -481,13 +481,14 @@ h1, h2, h3 { overflow-wrap: anywhere; }
 
   /* Respond to the available reading width as text grows. Divider layouts
      keep their separate gutter, orientation and breakpoint. */
-  .offer-grid, .package-columns {
+  .offer-grid, .package-columns:not(.service-dividers) {
     container: still-offers / inline-size;
   }
-  @container still-offers (35rem <= width < 45rem) {
+  /* Three 10rem prices, 24px padding per card and two 36px gutters. */
+  @container still-offers (calc(30rem + 144px) <= width < 45rem) {
     .package-columns:not(.package-columns-two, .service-dividers) > .package-column.offer { padding-inline: 12px; }
   }
-  @container still-offers (width < 35rem) {
+  @container still-offers (width < calc(30rem + 144px)) {
     .package-columns:not(.package-columns-two, .service-dividers) > .package-column { grid-column: 1 / -1; }
   }
   @container still-offers (width < 26rem) {

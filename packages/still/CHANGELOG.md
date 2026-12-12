@@ -1,6 +1,6 @@
 # 0.2.2 (unpublished)
 
-Keep long brands, actions, and service prices within their columns. Allow plain offer grids to stack when the reader enlarges text.
+Keep long brands, actions, and service prices within their columns. Keep focused actions in view during keyboard navigation. Allow plain offer grids to stack when the reader enlarges text.
 
 Keep wide-screen header focus outlines within the viewport when root text is enlarged, retaining the ordinary 88px header and existing narrow-screen spacing.
 
