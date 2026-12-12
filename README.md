@@ -16,7 +16,7 @@ Use Node 24.19 or later within major 24 and its bundled npm. From the repository
 
 Run `npm run check` and `npm test` for feedback while editing. For the full local suite, make sure `tar` is on your path and install Chromium with `npx playwright install chromium` (add `--with-deps` on a fresh Linux host), or set `STILL_BROWSER_EXECUTABLE` to an existing Chromium executable. Then run `npm run verify`.
 
-The full suite checks the workspace, declarations, static build and browser behavior. It also installs and tests a portable export twice, checks the minimal consumer and exercises historical upgrades. It needs npm registry access or a populated cache and reserves loopback port 4390 for the browser checks. Its temporary delivery is removed when the checks finish. To keep an export, follow [release preparation](docs/release.md). The [worker transition check](docs/worker-transitions.md) takes a separate reviewed archive and runs on request.
+The full suite checks the workspace, declarations, static build and browser behavior. It also installs and tests a portable export twice, checks the minimal consumer and exercises historical upgrades. It needs npm registry access or a populated cache and reserves loopback port 4390 for the browser checks. Successful checks remove the temporary delivery. On failure, the exporter reports any directory it must preserve. To keep an export, follow [release preparation](docs/release.md). The [worker transition check](docs/worker-transitions.md) takes a separate reviewed archive and runs on request.
 
 ## License scope when adapting a starter
 

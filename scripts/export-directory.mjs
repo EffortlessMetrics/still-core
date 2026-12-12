@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
-import { lstat, mkdir, opendir, readdir, readFile, realpath, rm } from 'node:fs/promises';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, mkdir, mkdtemp, open, opendir, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
+import path from 'node:path';
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const sameEntry = (a, b) => a.dev === b.dev && a.ino === b.ino;
 
 // Resolve an existing parent before deciding whether the target is external.
 // lstat catches dangling links too. mkdir below still claims the name exclusively.
@@ -20,84 +24,137 @@ export async function exportDestination(producer, requested) {
   throw Object.assign(new Error('EEXIST: Export destination already exists: ' + destination), { code: 'EEXIST' });
 }
 
-export async function withExportDirectory(producer, requested, populate) {
-  const destination = await exportDestination(producer, requested);
-  const owned = new Map();
-  const expected = new Map();
-  const generated = new Set();
-  function expectFiles(files, prefix = '') {
-    if (Array.isArray(files)) {
-      for (const name of files) expected.set(prefix + name, null);
-    } else {
-      for (const [name, hash] of Object.entries(files)) expected.set(prefix + name, hash);
-    }
+async function directoryIdentity(directory, expected) {
+  const current = await lstat(directory, { bigint: true });
+  assert(current.isDirectory() && (!expected || sameEntry(current, expected)) && await realpath(directory) === directory,
+    'Export directory ownership changed: ' + directory);
+  return current;
+}
+
+export async function readExportFile(filename, expected) {
+  const initial = expected ?? await lstat(filename, { bigint: true });
+  assert(initial.isFile() && await realpath(filename) === filename, 'Expected a regular export file: ' + filename);
+  const handle = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const current = await handle.stat({ bigint: true });
+    assert(current.isFile() && sameEntry(current, initial), 'Export file changed: ' + filename);
+    return await handle.readFile();
+  } finally {
+    await handle.close();
   }
-  // A directory can keep its identity while unrelated files appear inside it.
-  // On failure, preserve unknown or changed source before removing anything.
-  async function checkContents(directory, prefix = '', missing) {
+}
+
+// Record only the files actually checked. A previous directory listing cannot
+// establish that a child is still a directory when we reach it.
+async function inspect(destination, expected, owned, complete) {
+  const files = [];
+  const directories = new Map();
+  const missing = new Set(expected.keys());
+  async function visit(directory, prefix) {
+    const identity = await directoryIdentity(directory);
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const relative = prefix + entry.name;
       const filename = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (generated.has(relative)) continue;
-        await checkContents(filename, relative + '/', missing);
+        assert(owned.has(filename) || [...expected.keys()].some(name => name.startsWith(relative + '/')),
+          'Unexpected export entry: ' + relative);
+        await visit(filename, relative + '/');
       } else {
-        assert(entry.isFile() && expected.has(relative), 'Unexpected export entry: ' + relative);
-        missing?.delete(relative);
-        const digest = expected.get(relative);
-        if (digest) assert.equal(createHash('sha256').update(await readFile(filename)).digest('hex'), digest,
-          'Changed export entry: ' + relative);
+        const hash = expected.get(relative);
+        assert(entry.isFile() && hash, 'Unexpected export entry: ' + relative);
+        const original = await lstat(filename, { bigint: true });
+        assert.equal(digest(await readExportFile(filename, original)), hash, 'Changed export entry: ' + relative);
+        files.push({ filename, original, hash });
+        missing.delete(relative);
       }
+    }
+    await directoryIdentity(directory, identity);
+    directories.set(directory, identity);
+  }
+  await visit(destination, '');
+  if (complete) assert.equal(missing.size, 0, 'Missing export entry: ' + [...missing].join(', '));
+  return { files, directories };
+}
+
+// Claim each reviewed file by rename before checking it one last time. If a
+// replacement won the race, retain the claimed bytes and report where they are.
+// Nonrecursive rmdir leaves any later additions in place.
+async function removeInspected(destination, { files, directories }) {
+  if (files.length) {
+    const holding = await mkdtemp(path.join(destination, '.still-cleanup-'));
+    const identity = await directoryIdentity(holding);
+    for (const { filename, original, hash } of files) {
+      const parent = path.dirname(filename);
+      await directoryIdentity(parent, directories.get(parent));
+      await directoryIdentity(holding, identity);
+      const claimed = path.join(holding, path.basename(filename));
+      await rename(filename, claimed);
+      try {
+        assert.equal(digest(await readExportFile(claimed, original)), hash, 'Changed export entry: ' + filename);
+      } catch (cause) {
+        throw new Error('Changed file preserved at ' + claimed + ' while removing ' + filename, { cause });
+      }
+      await unlink(claimed);
+    }
+    await rmdir(holding);
+  }
+  for (const [directory, identity] of directories) {
+    await directoryIdentity(directory, identity);
+    await rmdir(directory);
+  }
+}
+
+export async function withExportDirectory(producer, requested, populate, { retain = true } = {}) {
+  const destination = await exportDestination(producer, requested);
+  const owned = new Map();
+  const expected = new Map();
+  function expectFiles(files, prefix = '') {
+    for (const [name, hash] of Object.entries(files)) {
+      assert.match(hash, /^[a-f0-9]{64}$/, 'Expected a source SHA256 for ' + name);
+      expected.set(prefix + name, hash);
     }
   }
   async function create(directory) {
     await mkdir(directory);
-    // Keep the directory open to prevent immediate reuse of its inode if
-    // another process removes and recreates the same path.
-    const created = await lstat(directory, { bigint: true });
-    assert(created.isDirectory(), 'Expected a new directory');
+    // Keep the directory open to prevent immediate reuse of its inode.
+    const created = await directoryIdentity(directory);
     owned.set(directory, { created, handle: await opendir(directory) });
     return directory;
   }
   async function assertOwned() {
-    for (const [directory, { created }] of owned) {
-      const current = await lstat(directory, { bigint: true });
-      assert(current.isDirectory() && current.dev === created.dev && current.ino === created.ino &&
-        await realpath(directory) === directory, 'Export destination ownership changed: ' + directory);
-    }
+    for (const [directory, { created }] of owned) await directoryIdentity(directory, created);
   }
-  async function createChild(name, outputs = []) {
+  async function createChild(name) {
     assert(name && name !== '.' && name !== '..' && path.basename(name) === name, 'Expected a child directory name');
     await assertOwned();
-    const child = await create(path.join(destination, name));
-    for (const output of outputs) generated.add(name + '/' + output);
-    return child;
+    return create(path.join(destination, name));
+  }
+  async function inspectOwned(complete) {
+    await assertOwned();
+    const plan = await inspect(destination, expected, owned, complete);
+    await assertOwned();
+    return plan;
   }
 
   // Never enter cleanup if another process has already claimed this path.
   await create(destination);
   try {
-    await assertOwned();
-    const result = await populate(destination, { createChild, assertOwned, expectFiles });
-    await assertOwned();
-    const missing = new Set(expected.keys());
-    await checkContents(destination, '', missing);
-    assert.equal(missing.size, 0, 'Missing export entry: ' + [...missing].join(', '));
-    await assertOwned();
-    return result;
-  } catch (error) {
-    // An exclusive mkdir, write or copy that lost a race cannot authorize
-    // removing the path that won it.
-    if (error.code === 'EEXIST') throw error;
+    let result, plan;
     try {
       await assertOwned();
-      await checkContents(destination);
-      await assertOwned();
-      await rm(destination, { recursive: true });
-    } catch (cleanup) {
-      throw new AggregateError([error, cleanup], 'Export failed and could not be cleaned safely: ' + destination);
+      result = await populate(destination, { createChild, assertOwned, expectFiles });
+      plan = await inspectOwned(true);
+    } catch (error) {
+      if (error.code === 'EEXIST') throw error;
+      try {
+        await removeInspected(destination, await inspectOwned(false));
+      } catch (cleanup) {
+        throw new AggregateError([error, cleanup], 'Export failed and could not be cleaned safely: ' + destination);
+      }
+      throw error;
     }
-    throw error;
+    if (!retain) await removeInspected(destination, plan);
+    return result;
   } finally {
     await Promise.all([...owned.values()].map(({ handle }) => handle.close()));
   }

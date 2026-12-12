@@ -1,12 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exportDestination, withExportDirectory } from '../scripts/export-directory.mjs';
+
+const digest = value => createHash('sha256').update(value).digest('hex');
+function intercept(t, object, name, callback) {
+  t.mock.method(object, name, callback);
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+}
 
 async function paths(t) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'still-export-test-')));
@@ -43,13 +56,13 @@ test('a failed portable build cleans only its new export and permits a retry', a
   const original = new Error('build failed');
   await assert.rejects(withExportDirectory(producer, target, async (_, { createChild, expectFiles }) => {
     const consumer = await createChild('consumer');
-    expectFiles(['consumer/partial']);
+    expectFiles({ 'consumer/partial': digest('failed') });
     await writeFile(path.join(consumer, 'partial'), 'failed');
     throw original;
   }), error => error === original);
   await assert.rejects(lstat(target), { code: 'ENOENT' });
   await withExportDirectory(producer, target, async (directory, { expectFiles }) => {
-    expectFiles(['receipt']);
+    expectFiles({ receipt: digest('complete') });
     await writeFile(path.join(directory, 'receipt'), 'complete');
   });
   assert.equal(await readFile(path.join(target, 'receipt'), 'utf8'), 'complete');
@@ -136,7 +149,7 @@ for (const change of ['unlisted', 'modified', 'removed']) {
     const { producer, target } = await paths(t);
     const source = path.join(target, 'package.json');
     await assert.rejects(withExportDirectory(producer, target, async (_, { expectFiles }) => {
-      expectFiles({ 'package.json': createHash('sha256').update('{}').digest('hex') });
+      expectFiles({ 'package.json': digest('{}') });
       await writeFile(source, '{}');
       if (change === 'removed') await rm(source);
       else await writeFile(change === 'modified' ? source : path.join(target, 'notes'), 'concurrent work');
@@ -146,3 +159,124 @@ for (const change of ['unlisted', 'modified', 'removed']) {
     }
   });
 }
+
+test('a nested directory replaced after listing cannot qualify through a link', async t => {
+  const { root, producer, target } = await paths(t);
+  const actual = path.join(root, 'moved');
+  const src = path.join(target, 'src');
+  const list = fs.readdir;
+  let swapped = false;
+  intercept(t, fs, 'readdir', async (directory, options) => {
+    const entries = await list(directory, options);
+    if (!swapped && directory === target) {
+      await rename(src, actual);
+      await symlink(actual, src, 'junction');
+      swapped = true;
+    }
+    return entries;
+  });
+  await assert.rejects(withExportDirectory(producer, target, async (_, { expectFiles }) => {
+    expectFiles({ 'src/page': digest('same') });
+    await mkdir(src);
+    await writeFile(path.join(src, 'page'), 'same');
+  }), error => /directory|link/.test((error.errors?.[0] ?? error).message));
+  assert(swapped);
+  assert.equal(await readFile(path.join(actual, 'page'), 'utf8'), 'same');
+});
+
+test('a file added after the last listing survives failed export cleanup', async t => {
+  const { producer, target } = await paths(t);
+  const src = path.join(target, 'consumer/src');
+  const added = path.join(src, 'notes.txt');
+  const list = fs.readdir;
+  const failure = new Error('failed build');
+  let inserted = false;
+  intercept(t, fs, 'readdir', async (directory, options) => {
+    const entries = await list(directory, options);
+    if (!inserted && directory === src) {
+      await writeFile(added, 'new notes');
+      inserted = true;
+    }
+    return entries;
+  });
+  await assert.rejects(withExportDirectory(producer, target, async (_, { createChild, expectFiles }) => {
+    await createChild('consumer');
+    expectFiles({ 'consumer/src/page': digest('initial') });
+    await mkdir(src);
+    await writeFile(path.join(src, 'page'), 'initial');
+    throw failure;
+  }), error => error === failure || error.errors?.[0] === failure);
+  assert(inserted);
+  assert.equal(await readFile(added, 'utf8'), 'new notes');
+});
+
+test('a temporary relocation is removed only after successful verification', async t => {
+  const { producer, target } = await paths(t);
+  const file = path.join(target, 'source');
+  const prepare = async (_, { expectFiles }) => {
+    expectFiles({ source: digest('original') });
+    await writeFile(file, 'original');
+  };
+  await withExportDirectory(producer, target, prepare, { retain: false });
+  await assert.rejects(lstat(target), { code: 'ENOENT' });
+  await assert.rejects(withExportDirectory(producer, target, async (...args) => {
+    await prepare(...args);
+    await writeFile(file, 'concurrent');
+    throw new Error('packed verification failed');
+  }, { retain: false }), AggregateError);
+  assert.equal(await readFile(file, 'utf8'), 'concurrent');
+});
+
+test('local verification stops on a failed relocation without enclosing cleanup', async t => {
+  const { root } = await paths(t);
+  const failure = new Error('failed relocation');
+  const steps = [];
+  let retained, relocation;
+  intercept(t, childProcess, 'execFileSync', (cmd, args) => {
+    const task = args[args.indexOf('run') + 1];
+    steps.push(task);
+    if (task !== 'verify:packed') return;
+    relocation = args.slice(args.indexOf(task) + 1);
+    const location = args.indexOf('--export');
+    const directory = location < 0 ? root : args[location + 1];
+    retained = path.join(directory, 'notes.txt');
+    // Simulate the packed child retaining its delivery before returning nonzero.
+    fsSync.mkdirSync(directory, { recursive: true });
+    fsSync.writeFileSync(retained, 'preserved by child');
+    throw failure;
+  });
+  await assert.rejects(import('../scripts/verify.mjs?failed-relocation'), error => error === failure);
+  assert.deepEqual(steps, ['check', 'test', 'verify:types', 'build', 'test:browser', 'verify:packed']);
+  assert.equal(await readFile(retained, 'utf8'), 'preserved by child');
+  assert.deepEqual(relocation, ['--', '--check-relocation']);
+});
+
+test('a source file replaced at removal is preserved under its reported recovery path', async t => {
+  const { producer, target } = await paths(t);
+  const source = path.join(target, 'source');
+  const move = fs.rename;
+  let claimed;
+  intercept(t, fs, 'rename', async (from, to) => {
+    if (from === source) {
+      await writeFile(source, 'new content');
+      claimed = to;
+    }
+    return move(from, to);
+  });
+  await assert.rejects(withExportDirectory(producer, target, async (_, { expectFiles }) => {
+    expectFiles({ source: digest('previous') });
+    await writeFile(source, 'previous');
+    throw new Error('export failed');
+  }), error => error instanceof AggregateError && error.errors[1].message.includes(claimed));
+  assert.equal(await readFile(claimed, 'utf8'), 'new content');
+});
+
+test('cleanup preserves unregistered empty directories as well as files', async t => {
+  const { producer, target } = await paths(t);
+  const external = path.join(target, 'concurrent');
+  await assert.rejects(withExportDirectory(producer, target, async () => {
+    await mkdir(external);
+    throw new Error('export failed');
+  }), error => error instanceof AggregateError && /Unexpected export entry/.test(error.errors[1].message));
+  assert((await lstat(external)).isDirectory());
+});

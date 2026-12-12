@@ -1,4 +1,4 @@
-import { withExportDirectory } from "./export-directory.mjs";
+import { readExportFile, withExportDirectory } from "./export-directory.mjs";
 import { starterFile, templateNotice } from "./scope-starter-license.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -6,6 +6,28 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+function validateLock(bytes, manifest, packed) {
+  const lock = JSON.parse(bytes);
+  assert(lock.lockfileVersion >= 2 && lock.packages?.[""], "Expected an npm lockfile with a root package");
+  assert.equal(lock.name, manifest.name);
+  assert.equal(lock.version, manifest.version);
+  for (const field of ["name", "version", "license", "dependencies", "devDependencies", "engines"]) {
+    assert.deepEqual(lock.packages[""][field], manifest[field], "Starter lockfile root " + field);
+  }
+  for (const [name, pin] of Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })) {
+    const dependency = lock.packages["node_modules/" + name];
+    assert(dependency && !dependency.link, "Expected a locked package for " + name);
+    if (name === packed.name) {
+      assert.equal(dependency.resolved, "file:vendor/" + packed.filename);
+      assert.equal(dependency.integrity, packed.integrity);
+      assert.equal(dependency.version, packed.version);
+    } else {
+      // The neutral starter uses exact npm versions for every registry dependency.
+      assert.equal(dependency.version, pin, "Starter lockfile version for " + name);
+    }
+  }
+}
 
 const producer = await realpath(fileURLToPath(new URL("../", import.meta.url)));
 assert.match(process.version, /^v24\./, "Use Node 24.19 or newer within major 24");
@@ -49,12 +71,15 @@ const receipt = await withExportDirectory(producer, process.argv[2], async (dest
   );
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
   const archive = "vendor/" + packed.filename;
-  const sha256 = digest(await readFile(join(destination, archive)));
+  const archiveBytes = await readExportFile(join(destination, archive));
+  assert.equal(packed.name, "@effortlessmetrics/still");
+  assert.equal(packed.integrity, "sha512-" + createHash("sha512").update(archiveBytes).digest("base64"));
+  const sha256 = digest(archiveBytes);
   expectFiles({ [archive]: sha256 });
   async function writeSource(name, bytes) {
     const target = join(destination, name);
-    await mkdir(dirname(target), { recursive: true });
     expectFiles({ [name]: digest(bytes) });
+    await mkdir(dirname(target), { recursive: true });
     await writeFile(target, bytes, { flag: "wx" });
   }
 
@@ -65,7 +90,7 @@ const receipt = await withExportDirectory(producer, process.argv[2], async (dest
     await writeSource(name, contents);
   }
   await writeSource("licenses/template/README.md", templateNotice);
-  expectFiles(["package-lock.json"]);
+  const manifest = JSON.parse(await readExportFile(join(destination, "package.json")));
   execFileSync(
     npm,
     [...prefix, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
@@ -75,6 +100,9 @@ const receipt = await withExportDirectory(producer, process.argv[2], async (dest
     },
   );
   await assertOwned();
+  const lock = await readExportFile(join(destination, "package-lock.json"));
+  validateLock(lock, manifest, packed);
+  expectFiles({ "package-lock.json": digest(lock) });
   await writeSource(".gitignore", "node_modules/\ndist/\n.astro/\n");
   await writeSource(
     "STARTER-DELIVERY.json",

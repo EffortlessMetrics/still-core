@@ -120,6 +120,7 @@
   "tests/minimal-consumer-contract.test.mjs",
   "tests/serve-thin-upgrade.test.mjs",
   "tests/source-boundary.test.mjs",
+  "tests/starter-lock.test.mjs",
   "tests/starter-routes.test.mjs",
   "tests/upgrade-fixture.test.mjs",
   "tests/verifier-recovery.test.mjs",

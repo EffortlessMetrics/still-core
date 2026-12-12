@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,8 +9,16 @@ import { exportDestination, withExportDirectory } from './export-directory.mjs';
 import { withVerificationDirectory } from './reference-recovery.mjs';
 import { json, reviewedPackage, root, run, sha256, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
 
-const { values } = parseArgs({ options: { export: { type: 'string' } } });
-const target = values.export === undefined ? undefined : await exportDestination(root, values.export);
+const { values } = parseArgs({ options: {
+  export: { type: 'string' },
+  'check-relocation': { type: 'boolean' },
+} });
+const retain = values.export !== undefined;
+assert(!(retain && values['check-relocation']), 'Choose either --export or --check-relocation');
+// Keep an ephemeral relocation outside the original consumer's cleanup scope.
+// Only the exporter knows which files it can safely remove after a failure.
+const target = retain ? await exportDestination(root, values.export)
+  : values['check-relocation'] ? path.join(tmpdir(), 'still-relocated-' + randomUUID()) : undefined;
 run(process.execPath, ['scripts/audit-boundary.mjs'], root);
 run(process.execPath, ['scripts/verify-starter-paths.mjs'], root);
 
@@ -40,7 +49,26 @@ async function qualify(consumer, original, assertOwned) {
   return verified;
 }
 
-const generatedDirectories = ['node_modules', 'dist', '.astro'];
+async function qualifyRelocation(relocated, original, assertOwned) {
+  let failure;
+  try {
+    await qualify(relocated, original, assertOwned);
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    // These generated roots were absent from the verified delivery on entry.
+    for (const name of ['node_modules', 'dist', '.astro']) {
+      await assertOwned();
+      await rm(path.join(relocated, name), { recursive: true, force: true });
+    }
+  } catch (cleanup) {
+    if (failure) throw new AggregateError([failure, cleanup], 'Verification and build output cleanup failed');
+    throw cleanup;
+  }
+  if (failure) throw failure;
+}
+
 const instructions = `# Still standalone starter candidate
 
 Keep the consumer directory, vendor archive, manifest, lockfile and receipt together. With Node 24.19 or newer within major 24, enter consumer and run npm ci, npm run check, npm run build and npm run dev. The neutral starter defaults to noindex and a disabled contact form. Review its configuration and content before any separately authorized deployment.
@@ -48,7 +76,7 @@ Keep the consumer directory, vendor archive, manifest, lockfile and receipt toge
 
 async function exportPortable(consumer, original) {
   await withExportDirectory(root, target, async (directory, { createChild, assertOwned, expectFiles }) => {
-    const relocated = await createChild('consumer', generatedDirectories);
+    const relocated = await createChild('consumer');
     expectFiles(original, 'consumer/');
     await writeFile(path.join(directory, 'README.md'), instructions, { flag: 'wx' });
     expectFiles({ 'README.md': sha256(instructions) });
@@ -61,14 +89,11 @@ async function exportPortable(consumer, original) {
     }
     await assertOwned();
     assert.deepEqual(await snapshot(relocated), original, 'Exact relocated source before installation');
-    await qualify(relocated, original, assertOwned);
-    for (const generated of generatedDirectories) {
-      await assertOwned();
-      await rm(path.join(relocated, generated), { recursive: true, force: true });
-    }
+    await qualifyRelocation(relocated, original, assertOwned);
     assert.deepEqual(await snapshot(relocated), original, 'Exact portable delivery after qualification');
-  });
-  console.log('Portable starter exported. Run npm ci, npm run check and npm run build in its consumer directory.');
+  }, { retain });
+  if (retain) console.log('Portable starter exported. Run npm ci, npm run check and npm run build in its consumer directory.');
+  else console.log('Temporary relocation verified and removed.');
 }
 
 await withVerificationDirectory(path.join(tmpdir(), 'still-packed-'), async temporary => {
