@@ -470,3 +470,27 @@ h1, h2, h3 { overflow-wrap: anywhere; }
 @media (min-width: 1101px) {
   header { padding-top: 8px; padding-bottom: 8px; }
 }
+
+/* Break long labels at the edge of their own card or action. */
+:where(.wrap, .offer, .package-column, .cta) { overflow-wrap: anywhere; }
+.wordmark { white-space: normal; }
+
+@media (min-width: 761px) {
+  /* Leave navigation room without squeezing a short brand onto two lines. */
+  .wordmark { flex-shrink: 0; max-width: 50%; }
+
+  /* Respond to the available reading width as text grows. Divider layouts
+     keep their separate gutter, orientation and breakpoint. */
+  .offer-grid, .package-columns {
+    container: still-offers / inline-size;
+  }
+  @container still-offers (35rem <= width < 45rem) {
+    .package-columns:not(.package-columns-two, .service-dividers) > .package-column.offer { padding-inline: 12px; }
+  }
+  @container still-offers (width < 35rem) {
+    .package-columns:not(.package-columns-two, .service-dividers) > .package-column { grid-column: 1 / -1; }
+  }
+  @container still-offers (width < 26rem) {
+    .offer-grid > .offer, .package-columns-two:not(.service-dividers) > .package-column { grid-column: 1 / -1; }
+  }
+}
