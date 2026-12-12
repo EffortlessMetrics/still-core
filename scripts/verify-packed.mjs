@@ -1,61 +1,95 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, realpath, cp, access } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-const root = fileURLToPath(new URL('../', import.meta.url));
-const npm = 'npm';
-const npmArgs = process.platform === 'win32' ? [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js')] : [];
-function run(command, args, cwd, capture = false, env = process.env) {
-  const commandArgs = command === npm ? [...npmArgs, ...args] : args;
-  const result = spawnSync(command === npm && process.platform === 'win32' ? process.execPath : command, commandArgs, { cwd, env, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' });
-  assert.equal(result.status, 0, capture ? result.stderr : `${command} ${args.join(' ')} failed`);
-  return result.stdout;
-}
+import { parseArgs } from 'node:util';
+import { exportDestination, withBuildDirectories, withExportDirectory } from './export-directory.mjs';
+import { withVerificationDirectory } from './reference-recovery.mjs';
+import { json, reviewedPackage, root, run, sha256, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
+
+const { values } = parseArgs({ options: {
+  export: { type: 'string' },
+  'check-relocation': { type: 'boolean' },
+} });
+const retain = values.export !== undefined;
+assert(!(retain && values['check-relocation']), 'Choose either --export or --check-relocation');
+// Keep an ephemeral relocation outside the original consumer's cleanup scope.
+// Only the exporter knows which files it can safely remove after a failure.
+const target = retain ? await exportDestination(root, values.export)
+  : values['check-relocation'] ? path.join(tmpdir(), 'still-relocated-' + randomUUID()) : undefined;
 run(process.execPath, ['scripts/audit-boundary.mjs'], root);
 run(process.execPath, ['scripts/verify-starter-paths.mjs'], root);
-const exportIndex = process.argv.indexOf('--export');
-const exportPath = exportIndex < 0 ? undefined : process.argv[exportIndex + 1];
-assert(exportIndex < 0 || exportPath, '--export requires a new destination directory');
-if (exportPath) {
-  let exists = true;
-  try { await access(path.resolve(exportPath)); } catch (error) { if (error.code === 'ENOENT') exists = false; else throw error; }
-  assert(!exists, 'Export destination already exists; choose a fresh directory');
+
+const reviewed = await reviewedPackage();
+
+async function checkInstallation(consumer) {
+  const receipt = await json(path.join(consumer, 'STARTER-DELIVERY.json'));
+  assert(receipt.library.startsWith('file:vendor/'), 'Retain the local package archive');
+  const delivery = { file: receipt.library.slice('file:'.length), sha256: receipt.sha256 };
+  const verified = await verifyArchiveInstall(consumer, stillName, delivery, reviewed);
+  assert.equal(verified.manifest.repository.url, 'git+https://github.com/EffortlessMetrics/still-core.git');
+  assert.equal(verified.manifest.homepage, 'https://github.com/EffortlessMetrics/still-core#readme');
+  return verified;
 }
-const temporary = await mkdtemp(path.join(tmpdir(), 'still-packed-'));
-try {
-  const source = JSON.parse(await readFile(path.join(root, 'source-files.json'), 'utf8'));
-  const expected = source.filter(file => file.startsWith('packages/still/')).map(file => file.slice('packages/still/'.length)).sort();
+
+async function qualify(consumer, original, { reserve, assertOwned } = {}) {
+  await reserve?.('node_modules');
+  run('npm', ['ci', '--no-audit', '--no-fund'], consumer);
+  await assertOwned?.();
+  const verified = await checkInstallation(consumer);
+  for (const command of ['check', 'build']) {
+    await reserve?.(command === 'check' ? '.astro' : 'dist');
+    run('npm', ['run', command], consumer);
+    await assertOwned?.();
+  }
+  run('npm', ['run', 'test:browser'], root, { ...process.env, STILL_PACKED_CONSUMER: consumer });
+  await assertOwned?.();
+  assert.deepEqual(await snapshot(consumer, { ignoreGenerated: true }), original,
+    'Installed checks must preserve the source, notices, receipt, lock and archive');
+  return verified;
+}
+
+const instructions = `# Still standalone starter candidate
+
+Keep the consumer directory, vendor archive, manifest, lockfile and receipt together. With Node 24.19 or newer within major 24, enter consumer and run npm ci, npm run check, npm run build and npm run dev. The neutral starter defaults to noindex and a disabled contact form. Review its configuration and content before any separately authorized deployment.
+`;
+
+async function exportPortable(consumer, original) {
+  await withExportDirectory(root, target, async (directory, { createChild, assertOwned, expectFiles }) => {
+    const relocated = await createChild('consumer');
+    expectFiles(original, 'consumer/');
+    await writeFile(path.join(directory, 'README.md'), instructions, { flag: 'wx' });
+    expectFiles({ 'README.md': sha256(instructions) });
+    // Only copy the original delivery. Installed dependencies and build output
+    // never cross into the portable tree.
+    for (const file of Object.keys(original)) {
+      const output = path.join(relocated, file);
+      await mkdir(path.dirname(output), { recursive: true });
+      await copyFile(path.join(consumer, file), output, constants.COPYFILE_EXCL);
+    }
+    await assertOwned();
+    assert.deepEqual(await snapshot(relocated), original, 'Exact relocated source before installation');
+    await withBuildDirectories(relocated, assertOwned, guards => qualify(relocated, original, guards));
+    assert.deepEqual(await snapshot(relocated), original, 'Exact portable delivery after qualification');
+  }, { retain });
+  if (retain) console.log('Portable starter exported. Run npm ci, npm run check and npm run build in its consumer directory.');
+  else console.log('Temporary relocation verified and removed.');
+}
+
+await withVerificationDirectory(path.join(tmpdir(), 'still-packed-'), async temporary => {
   const consumer = path.join(temporary, 'consumer');
   run(process.execPath, ['scripts/create-starter.mjs', consumer], root);
-  const delivery = JSON.parse(await readFile(path.join(consumer, 'STARTER-DELIVERY.json'), 'utf8'));
-  const archive = path.join(consumer, delivery.library.slice('file:'.length));
-  run(npm, ['install', '--no-audit', '--no-fund'], consumer);
-  run(npm, ['ci', '--no-audit', '--no-fund'], consumer);
-  const installedPath = path.join(consumer, 'node_modules/@effortlessmetrics/still');
-  assert((await realpath(installedPath)).startsWith(consumer), 'Consumer must not resolve a workspace symlink');
-  const installed = JSON.parse(await readFile(path.join(installedPath, 'package.json'), 'utf8'));
-  assert.equal(installed.repository.url, 'git+https://github.com/EffortlessMetrics/still-core.git');
-  assert.equal(installed.homepage, 'https://github.com/EffortlessMetrics/still-core#readme');
-  run(npm, ['run', 'check'], consumer);
-  run(npm, ['run', 'build'], consumer);
-  run(npm, ['run', 'test:browser'], root, false, { ...process.env, STILL_PACKED_CONSUMER: consumer });
-  if (exportPath) {
-    for (const generated of ['node_modules', 'dist', '.astro']) await rm(path.join(consumer, generated), { recursive: true, force: true });
-    await cp(temporary, path.resolve(exportPath), { recursive: true, force: false, errorOnExist: true });
-    await writeFile(path.join(path.resolve(exportPath), 'README.md'), '# Still standalone starter candidate\n\nThe consumer directory contains its exact vendor archive, manifest and lockfile. Keep them together. With Node 24.19 within major 24, enter consumer and run npm ci, npm run check, npm run build and npm run dev. No registry release of this exact Still candidate is required. This complete neutral starter defaults to noindex and a disabled contact form; review its configuration and content before any separately authorized deployment.\n');
-    const exportedConsumer = path.join(path.resolve(exportPath), 'consumer');
-    run(npm, ['ci', '--no-audit', '--no-fund'], exportedConsumer);
-    run(npm, ['run', 'check'], exportedConsumer);
-    run(npm, ['run', 'build'], exportedConsumer);
-    run(npm, ['run', 'test:browser'], root, false, { ...process.env, STILL_PACKED_CONSUMER: exportedConsumer });
-    for (const generated of ['node_modules', 'dist', '.astro']) await rm(path.join(exportedConsumer, generated), { recursive: true, force: true });
-    console.log('Portable starter exported: run npm ci, npm run check and npm run build in its consumer directory.');
-  }
-  console.log(JSON.stringify({ version: installed.version, files: expected, sha256: createHash('sha256').update(await readFile(archive)).digest('hex'), isolatedInstall: 'passed', lockedReinstall: 'passed', types: 'passed', build: 'passed', browser: 'passed' }, null, 2));
-  console.log('Historical exporter qualified. Run npm run verify:upgrade for the authenticated actual thin-starter offline/prefetch upgrade proof.');
-} finally {
-  await rm(temporary, { recursive: true, force: true });
-}
+  const original = await snapshot(consumer);
+  run('npm', ['install', '--no-audit', '--no-fund'], consumer);
+  await checkInstallation(consumer);
+  const verified = await qualify(consumer, original);
+  if (target) await exportPortable(consumer, original);
+  console.log(JSON.stringify({
+    version: verified.manifest.version, files: Object.keys(reviewed), sha256: verified.sha256,
+    isolatedInstall: 'passed', lockedReinstall: 'passed', payload: 'passed',
+    types: 'passed', build: 'passed', browser: 'passed',
+  }, null, 2));
+  console.log('Historical exporter qualified. Run npm run verify:upgrade for the frozen thin-starter upgrade proof.');
+});

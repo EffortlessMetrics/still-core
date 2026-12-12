@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { assertDocument, assertNetworkMiss, waitForInitialWorker, waitForUpdate } from '../scripts/worker-browser.mjs';
-import { checkWorkerPayload, prepareWorkerFixture, workerCorpus } from '../scripts/worker-fixture.mjs';
-import { fixture, integrity, run, sha256 } from '../scripts/upgrade-fixture.mjs';
+import { prepareWorkerFixture, workerCorpus } from '../scripts/worker-fixture.mjs';
+import { fixture, integrity, run, sha256, verifyArchiveInstall } from '../scripts/upgrade-fixture.mjs';
 
 async function directory(t) {
   const dir = await mkdtemp(path.join(tmpdir(), 'still-worker-test-'));
@@ -53,22 +53,28 @@ test('a different offline receipt rejects before packing or installing dependenc
 
 test('installed worker checks reject unlisted and changed files and a mismatched lock', async t => {
   const dir = await directory(t);
-  const file = 'delivery.tgz';
+  const file = 'vendor/delivery.tgz';
+  await mkdir(path.join(dir, 'vendor'));
   const archive = path.join(dir, file);
   await mkdir(path.join(dir, 'package'));
   await writeFile(path.join(dir, 'package/entry.js'), 'original');
-  run('tar', ['-czf', archive, 'package/entry.js'], dir);
+  const manifest = JSON.stringify({ name: 'offline', version: '1.0.0' });
+  await writeFile(path.join(dir, 'package/package.json'), manifest);
+  run('tar', ['-czf', archive, 'package/package.json', 'package/entry.js'], dir);
   const bytes = await readFile(archive);
   const installed = path.join(dir, 'node_modules/worker');
   await mkdir(installed, { recursive: true });
+  await writeFile(path.join(installed, 'package.json'), manifest);
+  const app = { dependencies: { worker: 'file:' + file } };
+  await writeFile(path.join(dir, 'package.json'), JSON.stringify(app));
   const lock = digest => writeFile(path.join(dir, 'package-lock.json'), JSON.stringify({
-    packages: { 'node_modules/worker': { resolved: 'file:' + file, integrity: digest } },
+    packages: { '': app, 'node_modules/worker': { name: 'offline', version: '1.0.0', resolved: 'file:' + file, integrity: digest } },
   }));
   await lock(integrity(bytes));
-  const check = () => checkWorkerPayload(dir, 'worker', file, sha256(bytes));
+  const check = () => verifyArchiveInstall(dir, 'worker', { file, sha256: sha256(bytes) });
   const entry = path.join(installed, 'entry.js');
   await writeFile(entry, 'original');
-  assert.equal(await check(), installed);
+  assert.equal((await check()).manifest.name, 'offline');
   await writeFile(entry, 'changed');
   await assert.rejects(check(), /Fixture source hash/);
   await writeFile(entry, 'original');
@@ -77,7 +83,7 @@ test('installed worker checks reject unlisted and changed files and a mismatched
   await assert.rejects(check(), /Exact fixture inventory/);
   await rm(extra);
   await lock('sha512-invalid');
-  await assert.rejects(check(), /sha512-invalid/);
+  await assert.rejects(check(), /Lock integrity/);
 });
 
 test('worker digests must describe the emitted corpus including binary bodies', async t => {

@@ -4,11 +4,19 @@ Reusable public machinery for the [still starter](https://github.com/EffortlessM
 
 The branded repository is the small editable starter. This core retains package source, public regression consumers and historical producer fixtures. Offline and static-search remain independent specialist packages. Private sites consume packages as siblings; no private site source or Git history is imported here.
 
-Use Node 24.19.x. Run `npm ci`, `npm run check`, `npm test`, `npm run build`, `npm run test:browser` and `npm run verify:packed`. Existing runtime exports and prop contracts remain unchanged; service dividers are opt-in CSS. Layout preserves an explicitly empty theme storage key when persisting a choice.
+Existing runtime exports and prop contracts remain unchanged; service dividers are opt-in CSS. Layout preserves an explicitly empty theme storage key when persisting a choice.
 
 Code is **MIT OR Apache-2.0**, at your option. Retain both license texts. Font files retain their separate SIL OFL notices and provenance; Still runtime contains no fonts.
 
 Historical fixture/export documentation is retained in [docs/historical-producer.md](docs/historical-producer.md). Exporters produce those preserved regression variants; the branded starter is the current default with verified offline caching and native intent prefetch. Local qualification does not establish hosted readiness or approve publication/deployment.
+
+## Work on the neutral starter
+
+Use Node 24.19 or later within major 24 and its bundled npm. From the repository root, run `npm ci` and `npm run dev`. To inspect the static output, run `npm run build` followed by `npm run preview`. Pass Astro options after `--`, for example `npm run dev -- --port 4322`.
+
+Run `npm run check` and `npm test` for feedback while editing. For the full local suite, make sure `tar` is on your path and install Chromium with `npx playwright install chromium` (add `--with-deps` on a fresh Linux host), or set `STILL_BROWSER_EXECUTABLE` to an existing Chromium executable. Then run `npm run verify`.
+
+The full suite checks the workspace, declarations, static build and browser behavior. It also installs and tests a portable export twice, checks the minimal consumer and exercises historical upgrades. It needs npm registry access or a populated cache and reserves loopback port 4390 for the browser checks. Successful checks remove the temporary delivery. On failure, the exporter reports any directory it must preserve. To keep an export, follow [release preparation](docs/release.md). The [worker transition check](docs/worker-transitions.md) takes a separate reviewed archive and runs on request.
 
 ## License scope when adapting a starter
 

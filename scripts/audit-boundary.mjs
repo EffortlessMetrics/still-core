@@ -4,19 +4,29 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 const root = fileURLToPath(new URL('../', import.meta.url));
-const excluded = new Set(['.git', 'node_modules', 'dist', '.astro', 'test-results', 'playwright-report']);
+// Ignore only known build locations. A public asset or package source file
+// must not disappear from review because one of its ancestors is named dist.
+const generated = new Set([
+  'node_modules', 'dist', '.astro', 'test-results', 'playwright-report',
+  'starter/node_modules', 'starter/dist', 'starter/.astro', 'packages/still/node_modules',
+]);
 async function inventory(directory, prefix = '') {
   const files = [];
-  for (const entry of await readdir(directory, {withFileTypes: true})) {
-    if (excluded.has(entry.name) || entry.name.endsWith('.tgz')) continue;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
     const relative = prefix + entry.name;
+    assert(!entry.isSymbolicLink(), 'Source must not contain symlinks: ' + relative);
+    assert(entry.isFile() || entry.isDirectory(), 'Expected a regular file or directory: ' + relative);
+    if (relative === '.git' || (entry.isDirectory() && generated.has(relative))) continue;
+    if (entry.isFile() && /^(?:packages\/still\/)?effortlessmetrics-still-\d+\.\d+\.\d+\.tgz$/.test(relative)) continue;
+    assert(!relative.endsWith('.tgz'), 'Unexpected package archive: ' + relative);
     if (entry.isDirectory()) files.push(...await inventory(path.join(directory, entry.name), relative + '/'));
     else files.push(relative);
   }
   return files.sort();
 }
+const files = await inventory(root);
 const allowed = JSON.parse(await readFile(path.join(root, 'source-files.json'), 'utf8')).sort();
-assert.deepEqual(await inventory(root), allowed, 'Source changes require explicit allowlist review');
+assert.deepEqual(files, allowed, 'Source changes require explicit allowlist review');
 const upgradeProvenance = JSON.parse(await readFile(path.join(root, 'tests/fixtures/thin-upgrade/PROVENANCE.json'), 'utf8'));
 const upgradeArchives = new Set([upgradeProvenance.starter, upgradeProvenance.historicalStill].map(record => 'tests/fixtures/thin-upgrade/' + record.archive));
 const privateContent = /[A-Z]:\\(?:Users|Temp)\\|\/Users\/|\/home\/[^/]+\/|Sentinel_[a-f0-9]|libfile_[a-f0-9]|(?:api|secret)[_-]key\s*[:=]\s*["'][^"']+/i;

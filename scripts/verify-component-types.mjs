@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
 import workspace from '../package.json' with { type: 'json' };
-import { mkdtemp, mkdir, cp, readFile, writeFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, cp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { reviewedPackage, root, sha256, snapshot, stillName as name, verifyArchiveInstall } from './upgrade-fixture.mjs';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
-const name = '@effortlessmetrics/still';
 const cases = {
   layout: [{ title: 'Title', description: 'Description', origin: 'https://example.invalid' }, {}],
   header: [{ brand: 'Brand', links: [{ label: 'Home', href: '/' }] }, { brand: 123 }],
@@ -38,12 +35,14 @@ try {
   // Exercise npm's stderr logging alongside its machine-readable stdout on every run.
   const pack = run(npm, [...npmPrefix, 'pack', '--loglevel=info', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')], path.join(root, 'packages/still'));
   const [packed] = JSON.parse(pack.stdout);
-  await writeFile(path.join(consumer, 'package.json'), JSON.stringify({ name: 'still-component-types-consumer', private: true, type: 'module', dependencies: { [name]: 'file:vendor/' + packed.filename, astro: workspace.devDependencies.astro }, overrides: workspace.overrides, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } }));
+  const expected = await reviewedPackage(packed);
+  const file = 'vendor/' + packed.filename;
+  const delivery = { file, sha256: sha256(await readFile(path.join(consumer, file))) };
+  await writeFile(path.join(consumer, 'package.json'), JSON.stringify({ name: 'still-component-types-consumer', private: true, type: 'module', dependencies: { [name]: 'file:' + file, astro: workspace.devDependencies.astro }, overrides: workspace.overrides, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } }));
   run(npm, [...npmPrefix, 'install', '--ignore-scripts', '--no-audit', '--no-fund']);
-  const installed = path.join(consumer, 'node_modules', name);
-  assert((await realpath(installed)).startsWith((await realpath(consumer)) + path.sep), 'Must use the installed archive, never a producer symlink');
+  const { installed, manifest } = await verifyArchiveInstall(consumer, name, delivery, expected);
   const manifestPath = path.join(installed, 'package.json');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const manifestBytes = await readFile(manifestPath);
   const components = Object.entries(manifest.exports).filter(([, entry]) => typeof entry === 'object' && entry.default.endsWith('.astro'));
   assert.deepEqual(components.map(([key]) => key.slice(2)).sort(), Object.keys(cases).sort());
   let fixture = "import type { ComponentProps } from 'astro/types';\n";
@@ -94,7 +93,8 @@ try {
     assert.equal((diagnostics.match(/TS2307/g) || []).length, 12, diagnostics);
     assert.equal((diagnostics.match(/TS2578/g) || []).length, 13, diagnostics);
     console.log('Original export-map control: 12 TS2307 import failures and 13 unused negative-prop directives.');
-  } finally { await writeFile(manifestPath, JSON.stringify(manifest)); }
+  } finally { await writeFile(manifestPath, manifestBytes); }
+  assert.deepEqual(await snapshot(installed), expected, 'Type controls must restore the exact installed bytes');
   run(process.execPath, [tsc, '--noEmit']);
-  console.log(JSON.stringify({ sourceCommit: run('git', ['rev-parse', 'HEAD'], root).stdout.trim(), node: process.version, archiveSha256: createHash('sha256').update(await readFile(path.join(consumer, 'vendor', packed.filename))).digest('hex'), components: components.length, bundler: 'passed', nodeNext: 'passed', negativeProps: 'passed', astroCheck: 'passed', astroBuild: 'passed', runtimeResolution: 'passed', privateSubpaths: 'rejected', originalExportMap: 'failure confirmed', restoredCandidate: 'passed' }, null, 2));
+  console.log(JSON.stringify({ sourceCommit: run('git', ['rev-parse', 'HEAD'], root).stdout.trim(), node: process.version, archiveSha256: delivery.sha256, components: components.length, bundler: 'passed', nodeNext: 'passed', negativeProps: 'passed', astroCheck: 'passed', astroBuild: 'passed', runtimeResolution: 'passed', privateSubpaths: 'rejected', originalExportMap: 'failure confirmed', restoredCandidate: 'passed' }, null, 2));
 } finally { await rm(temporary, { recursive: true, force: true }); }

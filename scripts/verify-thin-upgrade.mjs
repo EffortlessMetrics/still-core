@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile, copyFile, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { authenticateFixture, fixture, root, stillName, sha256, integrity, json, run, hashFiles, snapshot, assertUpgradeScope, verifyInstalled, frozenRelocationFiles } from './upgrade-fixture.mjs';
+import { authenticateFixture, fixture, root, stillName, sha256, integrity, json, run, reviewedPackage, snapshot, assertUpgradeScope, verifyInstalled, frozenRelocationFiles } from './upgrade-fixture.mjs';
 import { withVerificationDirectory } from './reference-recovery.mjs';
 import { compatibleOutput } from './compatible-output.mjs';
 import { assertHistoricalExports, assertHistoricalRuntime } from './minimal-consumer-contract.mjs';
@@ -60,8 +60,7 @@ await withVerificationDirectory(path.join(tmpdir(), 'still-thin-upgrade-'), asyn
   const freshFile = candidateFile.replace('.tgz', '-upgrade.tgz');
   await copyFile(path.join(packDirectory, packed.filename), path.join(candidate, freshFile));
   await pin(candidate, freshFile, packed.version, run('git', ['rev-parse', 'HEAD'], root, process.env, true).trim());
-  const expectedFiles = (await json(path.join(root, 'source-files.json'))).filter(file => file.startsWith('packages/still/')).map(file => file.slice(15)).sort();
-  assert.deepEqual(packed.files.map(file => file.path).sort(), expectedFiles, 'Exact producer payload allowlist');
+  const currentFiles = await reviewedPackage(packed);
   const before = await snapshot(baseline, { ignoreGenerated: true });
   const after = await snapshot(candidate, { ignoreGenerated: true });
   assertUpgradeScope(before, after, freshFile);
@@ -82,7 +81,7 @@ await withVerificationDirectory(path.join(tmpdir(), 'still-thin-upgrade-'), asyn
   assert.deepEqual(oldDelivery, newDelivery, 'Unrelated delivery entries and configuration remain unchanged');
   const candidateRecord = {
     sha256: sha256(await readFile(path.join(candidate, freshFile))),
-    files: await hashFiles(path.join(root, 'packages/still'), expectedFiles),
+    files: currentFiles,
   };
   const relocationArchive = path.join(relocated, relocationFile);
   const relocationRecord = { sha256: sha256(await readFile(relocationArchive)), files: Object.create(null) };
@@ -127,5 +126,5 @@ await withVerificationDirectory(path.join(tmpdir(), 'still-thin-upgrade-'), asyn
   assert.notDeepEqual(productionCompatible, reference.output, 'Production runtime delta must remain visible in output evidence');
   assert.deepEqual(reference.output, await compatibleOutput(path.join(baseline, 'dist'), { worker: true }), 'Feature output changes only stylesheet bytes/URLs and the browser-qualified digest worker');
   assert.notEqual(output['reading-worker.js'], baselineOutput['reading-worker.js'], 'Changed CSS bytes must regenerate the output-digest worker');
-  console.log(JSON.stringify({ fixtureSource: provenance.starter.commit, historicalSource: provenance.historicalStill.commit, candidateSource: newDelivery.archives[stillName].sourceCommit, historicalArchiveMatchesAcceptedBusiness: provenance.historicalStill.matchesAcceptedBusinessArchive, reports, changed: ['package.json', 'STARTER-DELIVERY.json', 'package-lock.json'], addedArchive: freshFile, layoutRuntimeDelta: layoutDelta, headerRuntimeDelta: headerDelta, productionOutputRestoration: 'passed', historicalReferenceComponentRuntimeAndExports: 'unchanged', existingCssPrefix: 'unchanged', runtimeFiles: expectedFiles.filter(file => file.endsWith('.astro') || file.endsWith('.css')).length, exports: Object.keys(currentManifest.exports).length, contentStyleGeometry: 'passed', geometrySha256: sha256(await readFile(geometryFile)), frozenRelocationOutputAndWorkerParity: 'passed', historicalReferenceStylesheetAndDigestWorkerChange: 'passed', outputFiles: Object.keys(output).length, outputInventorySha256: sha256(Buffer.from(JSON.stringify(Object.entries(output).sort()))), workerSha256: output['reading-worker.js'], hostedAcceptance: 'not run', publication: 'not performed' }, null, 2));
+  console.log(JSON.stringify({ fixtureSource: provenance.starter.commit, historicalSource: provenance.historicalStill.commit, candidateSource: newDelivery.archives[stillName].sourceCommit, historicalArchiveMatchesAcceptedBusiness: provenance.historicalStill.matchesAcceptedBusinessArchive, reports, changed: ['package.json', 'STARTER-DELIVERY.json', 'package-lock.json'], addedArchive: freshFile, layoutRuntimeDelta: layoutDelta, headerRuntimeDelta: headerDelta, productionOutputRestoration: 'passed', historicalReferenceComponentRuntimeAndExports: 'unchanged', existingCssPrefix: 'unchanged', runtimeFiles: Object.keys(currentFiles).filter(file => file.endsWith('.astro') || file.endsWith('.css')).length, exports: Object.keys(currentManifest.exports).length, contentStyleGeometry: 'passed', geometrySha256: sha256(await readFile(geometryFile)), frozenRelocationOutputAndWorkerParity: 'passed', historicalReferenceStylesheetAndDigestWorkerChange: 'passed', outputFiles: Object.keys(output).length, outputInventorySha256: sha256(Buffer.from(JSON.stringify(Object.entries(output).sort()))), workerSha256: output['reading-worker.js'], hostedAcceptance: 'not run', publication: 'not performed' }, null, 2));
 });
