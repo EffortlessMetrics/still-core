@@ -42,15 +42,18 @@ async function qualify(consumer, original, assertOwned) {
   return verified;
 }
 
+const generatedDirectories = ['node_modules', 'dist', '.astro'];
 const instructions = `# Still standalone starter candidate
 
 Keep the consumer directory, vendor archive, manifest, lockfile and receipt together. With Node 24.19 or newer within major 24, enter consumer and run npm ci, npm run check, npm run build and npm run dev. The neutral starter defaults to noindex and a disabled contact form. Review its configuration and content before any separately authorized deployment.
 `;
 
 async function exportPortable(consumer, original) {
-  await withExportDirectory(root, target, async (directory, { createChild, assertOwned }) => {
-    const relocated = await createChild('consumer');
+  await withExportDirectory(root, target, async (directory, { createChild, assertOwned, expectFiles }) => {
+    const relocated = await createChild('consumer', generatedDirectories);
+    expectFiles(original, 'consumer/');
     await writeFile(path.join(directory, 'README.md'), instructions, { flag: 'wx' });
+    expectFiles(['README.md']);
     // Only copy the original delivery. Installed dependencies and build output
     // never cross into the portable tree.
     for (const file of Object.keys(original)) {
@@ -61,7 +64,7 @@ async function exportPortable(consumer, original) {
     await assertOwned();
     assert.deepEqual(await snapshot(relocated), original, 'Exact relocated source before installation');
     await qualify(relocated, original, assertOwned);
-    for (const generated of ['node_modules', 'dist', '.astro']) {
+    for (const generated of generatedDirectories) {
       await assertOwned();
       await rm(path.join(relocated, generated), { recursive: true, force: true });
     }

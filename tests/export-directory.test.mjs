@@ -40,8 +40,9 @@ test('both exporters refuse aliases into the producer and leave existing destina
 test('a failed portable build cleans only its new export and permits a retry', async t => {
   const { producer, target } = await paths(t);
   const original = new Error('build failed');
-  await assert.rejects(withExportDirectory(producer, target, async (_, { createChild }) => {
+  await assert.rejects(withExportDirectory(producer, target, async (_, { createChild, expectFiles }) => {
     const consumer = await createChild('consumer');
+    expectFiles(['consumer/partial']);
     await writeFile(path.join(consumer, 'partial'), 'failed');
     throw original;
   }), error => error === original);
@@ -82,5 +83,46 @@ for (const replacement of ['root', 'child', 'link']) {
     });
     assert.equal(await readFile(path.join(changed, 'sentinel'), 'utf8'), 'replacement');
     assert((await lstat(moved)).isDirectory());
+  });
+}
+
+for (const name of ['root', 'consumer']) {
+  test('immediate deletion and recreation preserves the replacement ' + name, async t => {
+    const { producer, target } = await paths(t);
+    const replacement = name === 'root' ? target : path.join(target, 'consumer');
+    await assert.rejects(withExportDirectory(producer, target, async (_, { createChild }) => {
+      await createChild('consumer');
+      await rm(replacement, { recursive: true });
+      await mkdir(path.join(target, 'consumer'), { recursive: true });
+      await writeFile(path.join(replacement, 'sentinel'), 'replacement');
+      throw new Error('build failed');
+    }), error => error instanceof AggregateError && /ownership changed/.test(error.errors[1].message));
+    assert.equal(await readFile(path.join(replacement, 'sentinel'), 'utf8'), 'replacement');
+  });
+}
+
+test('a concurrent child claim wins without being deleted by cleanup', async t => {
+  const { producer, target } = await paths(t);
+  const child = path.join(target, 'consumer');
+  await assert.rejects(withExportDirectory(producer, target, async (_, { createChild }) => {
+    await mkdir(child);
+    await writeFile(path.join(child, 'sentinel'), 'concurrent');
+    await createChild('consumer');
+  }), { code: 'EEXIST' });
+  assert.equal(await readFile(path.join(child, 'sentinel'), 'utf8'), 'concurrent');
+});
+
+for (const name of ['unlisted', 'changed']) {
+  test('a failed install preserves nested consumer files that are ' + name, async t => {
+    const { producer, target } = await paths(t);
+    const filename = path.join(target, 'consumer/src', name);
+    await assert.rejects(withExportDirectory(producer, target, async (_, { createChild, expectFiles }) => {
+      await createChild('consumer');
+      expectFiles({ 'src/changed': '0'.repeat(64) }, 'consumer/');
+      await mkdir(path.dirname(filename));
+      await writeFile(filename, 'external work');
+      throw new Error('failed install');
+    }), error => error instanceof AggregateError && /export entry/.test(error.errors[1].message));
+    assert.equal(await readFile(filename, 'utf8'), 'external work');
   });
 }

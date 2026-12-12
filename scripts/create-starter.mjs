@@ -2,6 +2,7 @@ import { withExportDirectory } from "./export-directory.mjs";
 import { scopeStarterLicense } from "./scope-starter-license.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
 import { copyFile, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -12,7 +13,7 @@ assert.match(process.version, /^v24\./, "Use Node 24.19 or newer within major 24
 assert(Number(process.versions.node.split(".")[1]) >= 19, "Use Node 24.19 or newer");
 assert.equal(process.argv.length, 3, "Usage: node scripts/create-starter.mjs <new-directory>");
 await import("./audit-boundary.mjs");
-await withExportDirectory(producer, process.argv[2], async (destination, { createChild, assertOwned }) => {
+await withExportDirectory(producer, process.argv[2], async (destination, { createChild, assertOwned, expectFiles }) => {
   await createChild("vendor");
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const prefix =
@@ -47,10 +48,14 @@ await withExportDirectory(producer, process.argv[2], async (destination, { creat
     expected,
     "Only reviewed package files may be delivered",
   );
-  for (const file of source.filter((file) => file.startsWith("starter/"))) {
+  const starter = source.filter((file) => file.startsWith("starter/"));
+  expectFiles(starter.map(file => file.slice("starter/".length)));
+  expectFiles(["vendor/" + packed.filename, "package-lock.json", ".gitignore", "STARTER-DELIVERY.json"]);
+  expectFiles(["LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "README.md"], "licenses/template/");
+  for (const file of starter) {
     const target = join(destination, file.slice("starter/".length));
     await mkdir(dirname(target), { recursive: true });
-    await copyFile(join(producer, file), target);
+    await copyFile(join(producer, file), target, constants.COPYFILE_EXCL);
   }
   await scopeStarterLicense(destination);
   const manifest = JSON.parse(await readFile(join(destination, "package.json"), "utf8"));
@@ -68,7 +73,7 @@ await withExportDirectory(producer, process.argv[2], async (destination, { creat
   const sha256 = createHash("sha256")
     .update(await readFile(join(destination, "vendor", packed.filename)))
     .digest("hex");
-  await writeFile(join(destination, ".gitignore"), "node_modules/\ndist/\n.astro/\n");
+  await writeFile(join(destination, ".gitignore"), "node_modules/\ndist/\n.astro/\n", { flag: "wx" });
   await writeFile(
     join(destination, "STARTER-DELIVERY.json"),
     JSON.stringify(
@@ -83,6 +88,7 @@ await withExportDirectory(producer, process.argv[2], async (destination, { creat
       null,
       2,
     ) + "\n",
+    { flag: "wx" },
   );
   console.log(
     JSON.stringify(

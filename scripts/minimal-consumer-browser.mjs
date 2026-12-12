@@ -111,8 +111,9 @@ export async function browserContract(consumer, source, supportsDividers, themeS
     assert.equal(await page.locator('.package-price').textContent(), 'Consumer price');
     assert.equal(await page.locator('.package-column > p').first().textContent(), 'Consumer description');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const defaultGeometry = await dividerContract(browser, base, supportsDividers);
     assertHealthy();
-    return { themeKeys, browserVersion: browser.version(), defaultGeometry: await dividerContract(browser, base, supportsDividers) };
+    return { themeKeys, browserVersion: browser.version(), defaultGeometry };
   } finally {
     try { await browser?.close(); }
     finally { await new Promise(resolve => server.close(resolve)); }
