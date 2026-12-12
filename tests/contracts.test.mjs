@@ -25,3 +25,23 @@ test('responsive design retains readable mobile and naturally aligned offer rows
   assert.match(css, /prefers-reduced-motion/);
   assert.doesNotMatch(css, /overflow-y:\s*hidden|height:\s*100vh/);
 });
+
+test('the workspace and standalone starter use the same Astro and SVG toolchain', async () => {
+  const load = async file => JSON.parse(await readFile(new URL(file, import.meta.url), 'utf8'));
+  const workspace = await load('../package.json');
+  const starter = await load('../starter/package.json');
+  const lock = await load('../package-lock.json');
+  assert.equal(workspace.devDependencies.astro, starter.dependencies.astro);
+  assert.equal(lock.packages['node_modules/astro'].version, starter.dependencies.astro);
+  assert.deepEqual(starter.overrides, workspace.overrides);
+  // Run the real optimizer with descendant and child selectors. This exercises
+  // both SVGO and css-select against the updated selector parser.
+  const { svgoOptimizer } = await import('astro/config');
+  const image = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12">' +
+    '<style>.logo rect{fill:red} .logo > path{stroke:green}</style>' +
+    '<g class="logo"><rect width="12" height="11"/><path d="M2 2H8V8H2z"/></g></svg>';
+  const optimized = await svgoOptimizer({ plugins: ['inlineStyles'] }).optimize(image, 'logo.svg');
+  assert.match(optimized, /<rect[^>]+style="fill:red"/);
+  assert.match(optimized, /<path[^>]+style="stroke:green"/);
+  assert.doesNotMatch(optimized, /<style/);
+});

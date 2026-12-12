@@ -6,21 +6,25 @@ Upgrade the `@effortlessmetrics/still` dependency in your own application; do no
 
 As checked on 2026-10-10, npm exposes only `@effortlessmetrics/still@0.1.0`. The current **0.2.2** candidate is unpublished. Obtain the accepted `effortlessmetrics-still-0.2.2.tgz` and its receipt, verify SHA-256, and preserve your previous archives, manifest and lockfile. Never change bytes under an existing version/archive identity.
 
-Use Node `>=24.19.0 <25`. Node 24.19.x and Astro **7.3.5** are qualified; the declared `^7.3.5` peer range is broader than the tested version. Copy the accepted archive into your application's `vendor/` directory. For npm:
+Use Node `>=24.19.0 <25`. The neutral starter and isolated component checks use Astro **7.5.1**. The historical upgrade fixture still exercises Astro 7.3.5. The declared `^7.3.5` peer range is broader than these two tested versions. Copy the accepted archive into your application's `vendor/` directory. For npm:
 
 ```sh
-npm install ./vendor/effortlessmetrics-still-0.2.2.tgz astro@7.3.5 --save-exact --ignore-scripts
+npm install ./vendor/effortlessmetrics-still-0.2.2.tgz astro@7.5.1 --save-exact --ignore-scripts
 npm ci --ignore-scripts
 ```
 
 For an existing pnpm consumer:
 
 ```sh
-pnpm add ./vendor/effortlessmetrics-still-0.2.2.tgz astro@7.3.5 --save-exact --ignore-scripts
+pnpm add ./vendor/effortlessmetrics-still-0.2.2.tgz astro@7.5.1 --save-exact --ignore-scripts
 pnpm install --frozen-lockfile --ignore-scripts
 ```
 
 The first command regenerates the dependency pin and lockfile. Review both, retain the active archive, then run the consumer's checks/build/browser acceptance after frozen installation. Review any required dependency installation scripts separately. Once publication is confirmed, verify registry bytes against the accepted receipt before using an exact registry version. Source merges and CI do not prove publication.
+
+## SVG tooling
+
+The workspace and exported starter pin `css-what` to 8.1.0 under `svgo@4.1.0` to pick up selector parsing fixes. The override applies only at an npm application root. Still ships no runtime dependencies and cannot set overrides in your application. Review your own lockfile and the SVG tooling in your build before adopting this override. The historical upgrade fixture keeps its original dependency tree.
 
 ## Compatibility
 
