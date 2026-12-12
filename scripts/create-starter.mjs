@@ -1,9 +1,8 @@
 import { withExportDirectory } from "./export-directory.mjs";
-import { scopeStarterLicense } from "./scope-starter-license.mjs";
+import { starterFile, templateNotice } from "./scope-starter-license.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { constants } from "node:fs";
-import { copyFile, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +12,7 @@ assert.match(process.version, /^v24\./, "Use Node 24.19 or newer within major 24
 assert(Number(process.versions.node.split(".")[1]) >= 19, "Use Node 24.19 or newer");
 assert.equal(process.argv.length, 3, "Usage: node scripts/create-starter.mjs <new-directory>");
 await import("./audit-boundary.mjs");
-await withExportDirectory(producer, process.argv[2], async (destination, { createChild, assertOwned, expectFiles }) => {
+const receipt = await withExportDirectory(producer, process.argv[2], async (destination, { createChild, assertOwned, expectFiles }) => {
   await createChild("vendor");
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const prefix =
@@ -48,19 +47,25 @@ await withExportDirectory(producer, process.argv[2], async (destination, { creat
     expected,
     "Only reviewed package files may be delivered",
   );
-  const starter = source.filter((file) => file.startsWith("starter/"));
-  expectFiles(starter.map(file => file.slice("starter/".length)));
-  expectFiles(["vendor/" + packed.filename, "package-lock.json", ".gitignore", "STARTER-DELIVERY.json"]);
-  expectFiles(["LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "README.md"], "licenses/template/");
-  for (const file of starter) {
-    const target = join(destination, file.slice("starter/".length));
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const archive = "vendor/" + packed.filename;
+  const sha256 = digest(await readFile(join(destination, archive)));
+  expectFiles({ [archive]: sha256 });
+  async function writeSource(name, bytes) {
+    const target = join(destination, name);
     await mkdir(dirname(target), { recursive: true });
-    await copyFile(join(producer, file), target, constants.COPYFILE_EXCL);
+    expectFiles({ [name]: digest(bytes) });
+    await writeFile(target, bytes, { flag: "wx" });
   }
-  await scopeStarterLicense(destination);
-  const manifest = JSON.parse(await readFile(join(destination, "package.json"), "utf8"));
-  manifest.dependencies["@effortlessmetrics/still"] = `file:vendor/${packed.filename}`;
-  await writeFile(join(destination, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+
+  const library = "file:" + archive;
+  for (const file of source.filter(file => file.startsWith("starter/"))) {
+    const bytes = await readFile(join(producer, file));
+    const [name, contents] = starterFile(file.slice("starter/".length), bytes, library);
+    await writeSource(name, contents);
+  }
+  await writeSource("licenses/template/README.md", templateNotice);
+  expectFiles(["package-lock.json"]);
   execFileSync(
     npm,
     [...prefix, "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
@@ -70,15 +75,12 @@ await withExportDirectory(producer, process.argv[2], async (destination, { creat
     },
   );
   await assertOwned();
-  const sha256 = createHash("sha256")
-    .update(await readFile(join(destination, "vendor", packed.filename)))
-    .digest("hex");
-  await writeFile(join(destination, ".gitignore"), "node_modules/\ndist/\n.astro/\n", { flag: "wx" });
-  await writeFile(
-    join(destination, "STARTER-DELIVERY.json"),
+  await writeSource(".gitignore", "node_modules/\ndist/\n.astro/\n");
+  await writeSource(
+    "STARTER-DELIVERY.json",
     JSON.stringify(
       {
-        library: manifest.dependencies["@effortlessmetrics/still"],
+        library,
         sha256,
         publication: "unpublished candidate; preserve exact archive and lockfile",
         install: "npm ci",
@@ -88,13 +90,7 @@ await withExportDirectory(producer, process.argv[2], async (destination, { creat
       null,
       2,
     ) + "\n",
-    { flag: "wx" },
   );
-  console.log(
-    JSON.stringify(
-      { destination, sha256, next: "npm ci, npm run check, npm run build, npm run dev" },
-      null,
-      2,
-    ),
-  );
+  return { destination, sha256, next: "npm ci, npm run check, npm run build, npm run dev" };
 });
+console.log(JSON.stringify(receipt, null, 2));

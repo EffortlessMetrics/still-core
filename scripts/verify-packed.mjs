@@ -6,7 +6,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { exportDestination, withExportDirectory } from './export-directory.mjs';
 import { withVerificationDirectory } from './reference-recovery.mjs';
-import { json, reviewedPackage, root, run, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
+import { json, reviewedPackage, root, run, sha256, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
 
 const { values } = parseArgs({ options: { export: { type: 'string' } } });
 const target = values.export === undefined ? undefined : await exportDestination(root, values.export);
@@ -51,7 +51,7 @@ async function exportPortable(consumer, original) {
     const relocated = await createChild('consumer', generatedDirectories);
     expectFiles(original, 'consumer/');
     await writeFile(path.join(directory, 'README.md'), instructions, { flag: 'wx' });
-    expectFiles(['README.md']);
+    expectFiles({ 'README.md': sha256(instructions) });
     // Only copy the original delivery. Installed dependencies and build output
     // never cross into the portable tree.
     for (const file of Object.keys(original)) {

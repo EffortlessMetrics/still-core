@@ -34,15 +34,16 @@ export async function withExportDirectory(producer, requested, populate) {
   }
   // A directory can keep its identity while unrelated files appear inside it.
   // On failure, preserve unknown or changed source before removing anything.
-  async function checkContents(directory, prefix = '') {
+  async function checkContents(directory, prefix = '', missing) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const relative = prefix + entry.name;
       const filename = path.join(directory, entry.name);
       if (entry.isDirectory()) {
         if (generated.has(relative)) continue;
-        await checkContents(filename, relative + '/');
+        await checkContents(filename, relative + '/', missing);
       } else {
         assert(entry.isFile() && expected.has(relative), 'Unexpected export entry: ' + relative);
+        missing?.delete(relative);
         const digest = expected.get(relative);
         if (digest) assert.equal(createHash('sha256').update(await readFile(filename)).digest('hex'), digest,
           'Changed export entry: ' + relative);
@@ -78,6 +79,10 @@ export async function withExportDirectory(producer, requested, populate) {
   try {
     await assertOwned();
     const result = await populate(destination, { createChild, assertOwned, expectFiles });
+    await assertOwned();
+    const missing = new Set(expected.keys());
+    await checkContents(destination, '', missing);
+    assert.equal(missing.size, 0, 'Missing export entry: ' + [...missing].join(', '));
     await assertOwned();
     return result;
   } catch (error) {

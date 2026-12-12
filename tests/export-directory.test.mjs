@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -47,7 +48,10 @@ test('a failed portable build cleans only its new export and permits a retry', a
     throw original;
   }), error => error === original);
   await assert.rejects(lstat(target), { code: 'ENOENT' });
-  await withExportDirectory(producer, target, directory => writeFile(path.join(directory, 'receipt'), 'complete'));
+  await withExportDirectory(producer, target, async (directory, { expectFiles }) => {
+    expectFiles(['receipt']);
+    await writeFile(path.join(directory, 'receipt'), 'complete');
+  });
   assert.equal(await readFile(path.join(target, 'receipt'), 'utf8'), 'complete');
 });
 
@@ -124,5 +128,21 @@ for (const name of ['unlisted', 'changed']) {
       throw new Error('failed install');
     }), error => error instanceof AggregateError && /export entry/.test(error.errors[1].message));
     assert.equal(await readFile(filename, 'utf8'), 'external work');
+  });
+}
+
+for (const change of ['unlisted', 'modified', 'removed']) {
+  test('a successful command cannot qualify an export with ' + change + ' source', async t => {
+    const { producer, target } = await paths(t);
+    const source = path.join(target, 'package.json');
+    await assert.rejects(withExportDirectory(producer, target, async (_, { expectFiles }) => {
+      expectFiles({ 'package.json': createHash('sha256').update('{}').digest('hex') });
+      await writeFile(source, '{}');
+      if (change === 'removed') await rm(source);
+      else await writeFile(change === 'modified' ? source : path.join(target, 'notes'), 'concurrent work');
+    }), error => /export entry/.test((error.errors?.[0] ?? error).message));
+    if (change !== 'removed') {
+      assert.equal(await readFile(change === 'modified' ? source : path.join(target, 'notes'), 'utf8'), 'concurrent work');
+    }
   });
 }
