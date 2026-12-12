@@ -240,9 +240,9 @@ export async function verifyTransition(browser, site, a, b, { navigationStrategy
     assert.equal(await held.locator('textarea').inputValue(), 'Keep this draft');
     assert.equal(await held.evaluate(async () => (await navigator.serviceWorker.getRegistration()).waiting.state), 'installed');
     assert.deepEqual(navigations, [], 'The open draft must never navigate');
-    assert(await held.evaluate(original =>
-      original === navigator.serviceWorker.controller && original.state === 'activated', controller),
-    'The original document must stay controlled by A');
+    const stillControlled = await held.evaluate(original =>
+      original === navigator.serviceWorker.controller && original?.state === 'activated', controller);
+    assert(stillControlled, 'The original document must stay controlled by A');
     await held.close();
     await waiting.evaluate(async () => {
       const deadline = Date.now() + 30_000;

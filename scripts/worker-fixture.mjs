@@ -3,7 +3,7 @@ import { copyFile, cp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { authenticateWorker } from './worker-corpus.mjs';
-import starter from '../starter/package.json' with { type: 'json' };
+import workspace from '../package.json' with { type: 'json' };
 import { authenticateArchive, authenticateFixture, fixture, integrity, json, root, run, sha256, snapshot, stillName } from './upgrade-fixture.mjs';
 
 const offline = '@effortlessmetrics/astro-offline';
@@ -43,9 +43,9 @@ export async function prepareWorkerFixture(temporary, archive, expectedSha256) {
       [stillName]: 'file:' + stillFile,
       [offline]: 'file:' + currentFile,
       'historical-offline': 'file:' + historicalFile,
-      astro: starter.dependencies.astro,
+      astro: workspace.devDependencies.astro,
     },
-    overrides: starter.overrides,
+    overrides: workspace.overrides,
   };
   await writeFile(path.join(consumer, 'package.json'), JSON.stringify(manifest, null, 2));
   run('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
