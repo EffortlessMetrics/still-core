@@ -102,6 +102,7 @@
   "tests/fixtures/thin-upgrade/starter-source.tar.gz",
   "tests/fixtures/thin-upgrade/still-0.2.0.tar.gz",
   "tests/header-landmark.test.mjs",
+  "tests/installed-archive.test.mjs",
   "tests/layout-base-path.test.mjs",
   "tests/layout-reference-writes.test.mjs",
   "tests/layout-runtime-delta.test.mjs",
