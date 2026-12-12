@@ -470,3 +470,31 @@ h1, h2, h3 { overflow-wrap: anywhere; }
 @media (min-width: 1101px) {
   header { padding-top: 8px; padding-bottom: 8px; }
 }
+
+/* Leave room below the focused action for its outline. */
+html { scroll-padding-bottom: 10px; }
+
+/* Break long labels at the edge of their own card or action. */
+:where(.wrap, .offer, .package-column, .cta) { overflow-wrap: anywhere; }
+.wordmark { white-space: normal; }
+
+@media (min-width: 761px) {
+  /* Leave navigation room without squeezing a short brand onto two lines. */
+  .wordmark { flex-shrink: 0; max-width: 50%; }
+
+  /* Respond to the available reading width as text grows. Divider layouts
+     keep their separate gutter, orientation and breakpoint. */
+  .offer-grid, .package-columns:not(.service-dividers) {
+    container: still-offers / inline-size;
+  }
+  /* Three 10rem prices, 24px padding per card and two 36px gutters. */
+  @container still-offers (calc(30rem + 144px) <= width < 45rem) {
+    .package-columns:not(.package-columns-two, .service-dividers) > .package-column.offer { padding-inline: 12px; }
+  }
+  @container still-offers (width < calc(30rem + 144px)) {
+    .package-columns:not(.package-columns-two, .service-dividers) > .package-column { grid-column: 1 / -1; }
+  }
+  @container still-offers (width < 26rem) {
+    .offer-grid > .offer, .package-columns-two:not(.service-dividers) > .package-column { grid-column: 1 / -1; }
+  }
+}
