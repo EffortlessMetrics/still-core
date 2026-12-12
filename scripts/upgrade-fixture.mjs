@@ -59,6 +59,19 @@ export async function hashFiles(directory, filenames) {
   return Object.fromEntries(entries);
 }
 
+// Every current consumer checks the same reviewed source bytes. Historical
+// consumers instead use their version-specific provenance inventories.
+export async function reviewedPackage(packed) {
+  const prefix = 'packages/still/';
+  const files = (await json(path.join(root, 'source-files.json')))
+    .filter(file => file.startsWith(prefix)).map(file => file.slice(prefix.length)).sort();
+  if (packed) {
+    assert.equal(packed.name, stillName);
+    assert.deepEqual(packed.files.map(file => file.path).sort(), files, 'Exact producer payload allowlist');
+  }
+  return hashFiles(path.join(root, prefix), files);
+}
+
 // Output and installed-package trees are complete. Consumer-source callers may
 // omit generated root paths; identically named nested content remains evidence.
 export async function snapshot(directory, { ignoreGenerated = false } = {}) {
@@ -107,7 +120,7 @@ export async function verifyArchiveInstall(consumer, name, { file, sha256: diges
   const files = await snapshot(installed);
   const bytes = await authenticateArchive(archive, { sha256: digest, files }, 'package/');
   assert.equal(locked.integrity, integrity(bytes), 'Lock integrity for ' + name);
-  if (expectedFiles) assert.deepEqual(files, expectedFiles, 'Exact reviewed package inventory and hashes');
+  if (expectedFiles) assert.deepEqual(files, { ...expectedFiles }, 'Exact reviewed package inventory and hashes');
 
   // Even package.json has now been checked byte for byte. npm records the
   // original name in the lock for the historical offline package alias.

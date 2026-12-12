@@ -1,24 +1,13 @@
 import assert from 'node:assert/strict';
-import { copyFile, cp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { authenticateWorker } from './worker-corpus.mjs';
 import workspace from '../package.json' with { type: 'json' };
-import { authenticateArchive, authenticateFixture, fixture, integrity, json, root, run, sha256, snapshot, stillName } from './upgrade-fixture.mjs';
+import { authenticateFixture, fixture, json, reviewedPackage, root, run, sha256, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
 
 const offline = '@effortlessmetrics/astro-offline';
 const historicalFile = 'vendor/effortlessmetrics-astro-offline-0.1.4.tgz';
-
-export async function checkWorkerPayload(consumer, name, file, expectedSha256) {
-  const installed = path.join(consumer, 'node_modules', name);
-  assert.equal(await realpath(installed), path.join(await realpath(consumer), 'node_modules', name), 'No linked packages');
-  const archive = path.join(consumer, file);
-  const locked = (await json(path.join(consumer, 'package-lock.json'))).packages['node_modules/' + name];
-  assert.equal(locked.resolved, 'file:' + file);
-  assert.equal(locked.integrity, integrity(await readFile(archive)));
-  await authenticateArchive(archive, { sha256: expectedSha256, files: await snapshot(installed) }, 'package/');
-  return installed;
-}
 
 // Authenticate all three inputs before executing code from any installed package.
 export async function prepareWorkerFixture(temporary, archive, expectedSha256) {
@@ -32,9 +21,7 @@ export async function prepareWorkerFixture(temporary, archive, expectedSha256) {
   run('tar', ['-xf', path.join(fixture, provenance.starter.archive), '-C', consumer, historicalFile], root);
   const [packed] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')],
     path.join(root, 'packages/still'), process.env, true));
-  const expected = (await json(path.join(root, 'source-files.json')))
-    .filter(file => file.startsWith('packages/still/')).map(file => file.slice('packages/still/'.length)).sort();
-  assert.deepEqual(packed.files.map(file => file.path).sort(), expected, 'Exact producer payload allowlist');
+  const expected = await reviewedPackage(packed);
   const stillFile = 'vendor/' + packed.filename;
   const stillArchiveSha256 = sha256(await readFile(path.join(consumer, stillFile)));
   const manifest = {
@@ -50,10 +37,13 @@ export async function prepareWorkerFixture(temporary, archive, expectedSha256) {
   await writeFile(path.join(consumer, 'package.json'), JSON.stringify(manifest, null, 2));
   run('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
   run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
-  await checkWorkerPayload(consumer, stillName, stillFile, stillArchiveSha256);
-  const current = await checkWorkerPayload(consumer, offline, currentFile, expectedSha256);
-  const historical = await checkWorkerPayload(consumer, 'historical-offline', historicalFile, provenance.starter.files[historicalFile]);
-  const installed = await json(path.join(current, 'package.json'));
+  await verifyArchiveInstall(consumer, stillName, { file: stillFile, sha256: stillArchiveSha256 }, expected);
+  const { installed: current, manifest: installed } = await verifyArchiveInstall(consumer, offline, {
+    file: currentFile, sha256: expectedSha256,
+  });
+  const { installed: historical } = await verifyArchiveInstall(consumer, 'historical-offline', {
+    file: historicalFile, sha256: provenance.starter.files[historicalFile],
+  });
   assert.equal(installed.name, offline);
   assert.equal(installed.repository.url, 'https://github.com/EffortlessMetrics/astro-offline.git');
   const generator = async directory => (await import(pathToFileURL(path.join(directory, 'src/integration.mjs')))).generateOfflineWorker;

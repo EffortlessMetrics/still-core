@@ -6,16 +6,14 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { exportDestination, withExportDirectory } from './export-directory.mjs';
 import { withVerificationDirectory } from './reference-recovery.mjs';
-import { hashFiles, json, root, run, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
+import { json, reviewedPackage, root, run, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
 
 const { values } = parseArgs({ options: { export: { type: 'string' } } });
 const target = values.export === undefined ? undefined : await exportDestination(root, values.export);
 run(process.execPath, ['scripts/audit-boundary.mjs'], root);
 run(process.execPath, ['scripts/verify-starter-paths.mjs'], root);
 
-const expected = (await json(path.join(root, 'source-files.json')))
-  .filter(file => file.startsWith('packages/still/')).map(file => file.slice('packages/still/'.length)).sort();
-const reviewed = await hashFiles(path.join(root, 'packages/still'), expected);
+const reviewed = await reviewedPackage();
 
 async function checkInstallation(consumer) {
   const receipt = await json(path.join(consumer, 'STARTER-DELIVERY.json'));
@@ -82,7 +80,7 @@ await withVerificationDirectory(path.join(tmpdir(), 'still-packed-'), async temp
   const verified = await qualify(consumer, original);
   if (target) await exportPortable(consumer, original);
   console.log(JSON.stringify({
-    version: verified.manifest.version, files: expected, sha256: verified.sha256,
+    version: verified.manifest.version, files: Object.keys(reviewed), sha256: verified.sha256,
     isolatedInstall: 'passed', lockedReinstall: 'passed', payload: 'passed',
     types: 'passed', build: 'passed', browser: 'passed',
   }, null, 2));
