@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { copyFile, cp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { authenticateWorker } from './worker-corpus.mjs';
 import starter from '../starter/package.json' with { type: 'json' };
 import { authenticateArchive, authenticateFixture, fixture, integrity, json, root, run, sha256, snapshot, stillName } from './upgrade-fixture.mjs';
 
@@ -31,6 +32,9 @@ export async function prepareWorkerFixture(temporary, archive, expectedSha256) {
   run('tar', ['-xf', path.join(fixture, provenance.starter.archive), '-C', consumer, historicalFile], root);
   const [packed] = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')],
     path.join(root, 'packages/still'), process.env, true));
+  const expected = (await json(path.join(root, 'source-files.json')))
+    .filter(file => file.startsWith('packages/still/')).map(file => file.slice('packages/still/'.length)).sort();
+  assert.deepEqual(packed.files.map(file => file.path).sort(), expected, 'Exact producer payload allowlist');
   const stillFile = 'vendor/' + packed.filename;
   const stillArchiveSha256 = sha256(await readFile(path.join(consumer, stillFile)));
   const manifest = {
@@ -71,7 +75,7 @@ import Layout from '@effortlessmetrics/still/layout';
 import '@effortlessmetrics/still/styles.css';
 ---
 <Layout title="${version}" description="Transition proof" origin="https://example.invalid">
-  <main><h1>${route === 'offline' ? 'Offline' : version}</h1><textarea aria-label="Draft"></textarea></main>
+  <main data-route="${route}"><h1>${route === 'offline' ? 'Offline' : version}</h1><textarea aria-label="Draft"></textarea></main>
   <script is:inline src="/build-${version}.js"></script>
   ${route === 'article' ? '<script is:inline src="./relative.js"></script>' : ''}
 </Layout>`;
@@ -104,20 +108,13 @@ export async function buildWorkerSites(consumer, temporary) {
 // Bind cache comparisons to the emitted bytes and the generator's receipt.
 export async function workerCorpus(directory, receipt) {
   const program = await readFile(path.join(directory, 'sw.js'), 'utf8');
-  const match = program.match(/const DIGESTS=(\{[^;]+\});/);
-  assert(match, 'Missing worker body digests');
-  const digests = JSON.parse(match[1]);
-  assert.deepEqual(Object.keys(digests), receipt.urls);
-  assert.equal(receipt.resources, receipt.urls.length);
-  assert(receipt.revision && program.includes('const REVISION=' + JSON.stringify(receipt.revision) + ';'));
-
-  // Every file in these two small sites is selected by policy except the
-  // worker itself. A matching receipt and worker could both omit an asset.
+  const { resources, digestMap } = await authenticateWorker(directory, program, receipt);
+  // The policy selects every file in these two sites except the worker.
+  // A matching receipt and worker could still both omit a resource.
   const emitted = await snapshot(directory);
   delete emitted['sw.js'];
-  const expected = Object.fromEntries(Object.entries(emitted).map(([file, digest]) =>
-    ['/' + file.replace(/(^|\/)index\.html$/, '$1'), digest]));
-  assert(Object.hasOwn(expected, '/'), 'Expected a built index page');
-  assert.deepEqual(digests, expected, 'Worker must cover every emitted body with its correct digest');
-  return { revision: receipt.revision, digests };
+  assert(Object.hasOwn(digestMap, '/'), 'Expected a built index page');
+  assert.deepEqual(resources.map(entry => entry.relative).sort(), Object.keys(emitted).sort(),
+    'Worker must cover every emitted body');
+  return { revision: receipt.revision, digests: digestMap };
 }

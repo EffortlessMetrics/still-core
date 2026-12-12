@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { sha256 } from './upgrade-fixture.mjs';
 
 // Serialized by Playwright. A rejected first install never resolves ready.
 // Observe rejection directly and keep a deadline for a stalled registration.
@@ -91,14 +92,32 @@ export async function rejectedFirstInstall(browser, site) {
   }
 }
 
-async function networkControl(browser, origin) {
+// A navigation can return a different body from fetch(url) even though both
+// responses have the expected title. Check the actual document bytes too.
+export async function assertDocument(response, corpus, path, controlled = true) {
+  assert.equal(response.status(), 200);
+  assert.equal(response.fromServiceWorker(), controlled);
+  assert.equal(sha256(await response.body()), corpus.digests[path], 'Unexpected navigation body for ' + path);
+}
+
+export async function assertNetworkMiss(response, site, previous) {
+  assert.equal(response.status(), 404);
+  assert(site.removedRequests > previous, 'The removed route must reach the server');
+  assert.equal(response.headers()['x-still-removed-request'], String(site.removedRequests));
+  assert.equal(await response.text(), 'Not found');
+}
+
+async function networkControl(browser, site, b) {
+  const { origin } = site;
   const context = await browser.newContext({ serviceWorkers: 'block' });
   try {
     const page = await context.newPage();
-    const direct = await page.goto(origin);
+    await assertDocument(await page.goto(origin), b, '/', false);
     assert.equal(await page.locator('h1').textContent(), 'B');
-    assert.equal(direct.fromServiceWorker(), false);
-    assert.equal((await page.goto(origin + '/removed/')).status(), 404);
+    const before = site.removedRequests;
+    const missing = await page.goto(origin + '/removed/');
+    assert.equal(missing.fromServiceWorker(), false);
+    await assertNetworkMiss(missing, site, before);
     await context.setOffline(true);
     await assert.rejects(page.goto(origin + '/article/'), /net::ERR_INTERNET_DISCONNECTED/);
   } finally { await context.close(); }
@@ -148,16 +167,16 @@ async function rejectedUpdate(page, site, a, b) {
   } finally { site.mixed = false; }
 }
 
-async function offlineArticle(page, origin, route, version) {
-  const response = await page.goto(origin + route);
-  assert.equal(response.fromServiceWorker(), true);
+async function offlineArticle(page, origin, route, version, corpus) {
+  await assertDocument(await page.goto(origin + route), corpus, '/article/');
   assert.equal(await page.locator('h1').textContent(), version);
   assert.equal(await page.evaluate(() => window.relativeVersion), version);
   assert.equal(await page.evaluate(() => window.buildVersion), version);
 }
 
-async function checkFallbacks(page, origin, stripQuery) {
-  await page.goto(origin + '/article/index.html?campaign=proof');
+async function checkFallbacks(page, origin, stripQuery, corpus) {
+  const query = await page.goto(origin + '/article/index.html?campaign=proof');
+  await assertDocument(query, corpus, stripQuery ? '/article/' : '/offline/');
   assert.equal(await page.locator('h1').textContent(), stripQuery ? 'A' : 'Offline');
   for (const url of ['/missing.js', '/missing.css', '/missing.svg', '/missing.json', '/missing.woff2', '/missing.txt', '/article/index.html', '/api', '/api/data']) {
     await assert.rejects(page.evaluate(url => fetch(url), url), /Failed to fetch/, 'Unexpected resource fallback for ' + url);
@@ -167,7 +186,7 @@ async function checkFallbacks(page, origin, stripQuery) {
     try { await assert.rejects(excluded.goto(origin + route), /net::ERR_(?:FAILED|INTERNET_DISCONNECTED)/); }
     finally { await excluded.close(); }
   }
-  await page.goto(origin + '/unknown/');
+  await assertDocument(await page.goto(origin + '/unknown/'), corpus, '/offline/');
   assert.equal(await page.locator('h1').textContent(), 'Offline');
 }
 
@@ -175,10 +194,18 @@ export async function verifyTransition(browser, site, a, b, { navigationStrategy
   const { origin } = site;
   const context = await browser.newContext();
   const online = navigationStrategy === 'network-first' ? 'B' : 'A';
+  const onlineCorpus = online === 'B' ? b : a;
   try {
     const page = await controlled(context, origin);
     const held = await context.newPage();
-    await held.goto(origin + '/article/');
+    await assertDocument(await held.goto(origin + '/article/'), a, '/article/');
+    // Browsers can restore a textarea after navigating away and back. Keep
+    // the original controller handle and record every main-frame navigation.
+    const controller = await held.evaluateHandle(() => navigator.serviceWorker.controller);
+    const navigations = [];
+    held.on('framenavigated', frame => {
+      if (frame === held.mainFrame()) navigations.push(frame.url());
+    });
     await held.locator('textarea').fill('Keep this draft');
     await page.evaluate(() => caches.open('unrelated-proof-cache'));
     await verifyCache(page, a);
@@ -191,25 +218,31 @@ export async function verifyTransition(browser, site, a, b, { navigationStrategy
       page.evaluate(waitForUpdate, { expected: 'installed', timeoutMs: 30_000 }),
     ]);
     await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration()).waiting));
-    const response = await page.reload();
-    assert.equal(response.fromServiceWorker(), true);
+    await assertDocument(await page.reload(), onlineCorpus, '/');
     assert.equal(await page.locator('h1').textContent(), online);
     assert.equal(await page.evaluate(() => window.buildVersion), online, 'Versioned resources follow the served page');
     assert.match(await page.evaluate(() => fetch('/mutable.svg').then(r => r.text())), /<title>A<\/title>/);
-    assert.equal((await page.goto(origin + '/removed/')).status(), online === 'B' ? 404 : 200);
-    await networkControl(browser, origin);
+    const before = site.removedRequests;
+    const removed = await page.goto(origin + '/removed/');
+    if (online === 'B') await assertNetworkMiss(removed, site, before);
+    else await assertDocument(removed, a, '/removed/');
+    await networkControl(browser, site, b);
 
     await context.setOffline(true);
-    for (const route of ['/article/', '/article', '/article/index.html']) await offlineArticle(page, origin, route, 'A');
-    await checkFallbacks(page, origin, stripQuery);
+    for (const route of ['/article/', '/article', '/article/index.html']) await offlineArticle(page, origin, route, 'A', a);
+    await checkFallbacks(page, origin, stripQuery, a);
     await verifyCache(page, a, true);
     await context.setOffline(false);
-    await page.goto(origin);
+    await assertDocument(await page.goto(origin), onlineCorpus, '/');
     assert.equal(await page.locator('h1').textContent(), online);
     await verifyCache(page, a);
     await page.close();
     assert.equal(await held.locator('textarea').inputValue(), 'Keep this draft');
     assert.equal(await held.evaluate(async () => (await navigator.serviceWorker.getRegistration()).waiting.state), 'installed');
+    assert.deepEqual(navigations, [], 'The open draft must never navigate');
+    assert(await held.evaluate(original =>
+      original === navigator.serviceWorker.controller && original.state === 'activated', controller),
+    'The original document must stay controlled by A');
     await held.close();
     await waiting.evaluate(async () => {
       const deadline = Date.now() + 30_000;
@@ -220,15 +253,15 @@ export async function verifyTransition(browser, site, a, b, { navigationStrategy
     });
 
     const next = await context.newPage();
-    await next.goto(origin);
+    await assertDocument(await next.goto(origin), b, '/');
     await next.waitForFunction(() => navigator.serviceWorker.controller);
     const cacheNames = await next.evaluate(() => caches.keys());
     assert(!cacheNames.includes('still-transition-' + a.revision));
     assert(cacheNames.includes('unrelated-proof-cache'));
     await context.setOffline(true);
-    await offlineArticle(next, origin, '/article/index.html', 'B');
+    await offlineArticle(next, origin, '/article/index.html', 'B', b);
     assert.match(await next.evaluate(() => fetch('/mutable.svg').then(r => r.text())), /<title>B<\/title>/);
-    await next.goto(origin + '/removed/');
+    await assertDocument(await next.goto(origin + '/removed/'), b, '/offline/');
     assert.equal(await next.locator('h1').textContent(), 'Offline', 'B must not resurrect removed A route');
     await verifyCache(next, b);
     await verifyCache(next, b, true);

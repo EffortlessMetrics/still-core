@@ -24,7 +24,7 @@ const policy = {
   cachePrefix: 'still-transition-', workerFile: 'sw.js', pages: ['/', '/article/', '/offline/'],
   globPatterns: ['_astro/*', 'build-*.js', 'mutable.svg', 'article/relative.js'],
   maxResources: 30, maxBytes: 1024 * 1024,
-  worker: { navigationStrategy: 'network-first', navigationTimeoutMs: 150, navigationFallback: '/offline/', stripQuery: false },
+  worker: { navigationStrategy: 'network-first', navigationTimeoutMs: 3000, navigationFallback: '/offline/', stripQuery: false },
 };
 
 async function exercise(browser, site, directories, fixture) {
@@ -60,9 +60,12 @@ await withVerificationDirectory(path.join(tmpdir(), 'still-worker-transitions-')
   await buildWorkerSites(fixture.consumer, temporary);
   const directories = { A: path.join(temporary, 'A'), B: path.join(temporary, 'B') };
   const serve = { A: createOutputHandler(directories.A), B: createOutputHandler(directories.B) };
-  const site = { release: 'A', mixed: false, requests: 0, mismatches: 0 };
+  const site = { release: 'A', mixed: false, requests: 0, mismatches: 0, removedRequests: 0 };
   const server = createServer((request, response) => {
     site.requests++;
+    if (site.release === 'B' && request.url === '/removed/') {
+      response.setHeader('X-Still-Removed-Request', String(++site.removedRequests));
+    }
     if (site.mixed && request.url === '/article/') {
       site.mismatches++;
       response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end('mixed deployment');

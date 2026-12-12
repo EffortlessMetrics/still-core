@@ -66,6 +66,7 @@
   "scripts/verify-thin-upgrade.mjs",
   "scripts/verify-worker-transitions.mjs",
   "scripts/worker-browser.mjs",
+  "scripts/worker-corpus.mjs",
   "scripts/worker-fixture.mjs",
   "source-files.json",
   "starter/LICENSE",

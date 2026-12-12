@@ -4,7 +4,7 @@ import { getEventListeners } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { waitForInitialWorker, waitForUpdate } from '../scripts/worker-browser.mjs';
+import { assertDocument, assertNetworkMiss, waitForInitialWorker, waitForUpdate } from '../scripts/worker-browser.mjs';
 import { checkWorkerPayload, prepareWorkerFixture, workerCorpus } from '../scripts/worker-fixture.mjs';
 import { fixture, integrity, run, sha256 } from '../scripts/upgrade-fixture.mjs';
 
@@ -84,18 +84,28 @@ test('worker digests must describe the emitted corpus including binary bodies', 
   const dir = await directory(t);
   const asset = Buffer.from([0, 255, 254]);
   const digests = { '/': sha256('page'), '/asset': sha256(asset) };
-  const receipt = { revision: 'abc', urls: Object.keys(digests), resources: 2 };
-  await writeFile(path.join(dir, 'sw.js'), `const REVISION="abc";const DIGESTS=${JSON.stringify(digests)};`);
+  const receipt = { revision: 'a'.repeat(20), urls: Object.keys(digests), resources: 2, files: 2, bytes: 7, largestHtmlBytes: 4 };
+  const entries = Object.entries(digests).map(([url, digest]) => ({ url, digest }));
+  const program = urls => 'const REVISION="' + receipt.revision + '";const URLS=' + JSON.stringify(urls) +
+    ';const DIGESTS=' + JSON.stringify(digests) + ';\nOfflineRuntime.installWorker({},' + JSON.stringify(entries) + ',REVISION,PREFIX);';
+  const worker = path.join(dir, 'sw.js');
+  await writeFile(worker, program(receipt.urls));
   await writeFile(path.join(dir, 'index.html'), 'page');
   await writeFile(path.join(dir, 'asset'), asset);
-  assert.deepEqual(await workerCorpus(dir, receipt), { revision: 'abc', digests });
+  assert.deepEqual(await workerCorpus(dir, receipt), { revision: receipt.revision, digests });
   await assert.rejects(workerCorpus(dir, { ...receipt, urls: ['/'] }), assert.AssertionError);
+  for (const field of ['resources', 'files', 'bytes', 'largestHtmlBytes']) {
+    await assert.rejects(workerCorpus(dir, { ...receipt, [field]: 0 }), assert.AssertionError);
+  }
+  await writeFile(worker, program([]));
+  await assert.rejects(workerCorpus(dir, receipt), assert.AssertionError);
+  await writeFile(worker, program(receipt.urls));
   const unlisted = path.join(dir, 'extra.js');
   await writeFile(unlisted, 'not selected');
   await assert.rejects(workerCorpus(dir, receipt), /every emitted body/);
   await rm(unlisted);
   await writeFile(path.join(dir, 'asset'), Buffer.from([0, 254, 255]));
-  await assert.rejects(workerCorpus(dir, receipt), /correct digest/);
+  await assert.rejects(workerCorpus(dir, receipt), /Worker digest must authenticate/);
 });
 
 test('updates observe the new worker state and remove listeners on rejection and timeout', async () => {
@@ -119,4 +129,22 @@ test('updates observe the new worker state and remove listeners on rejection and
   await assert.rejects(update('installed', 10), /timed out waiting for installed/);
   assert.equal(getEventListeners(registration, 'updatefound').length, 0);
   assert.equal(getEventListeners(worker, 'statechange').length, 0);
+});
+
+test('worker navigation checks reject substituted pages and synthetic or stale 404 responses', async () => {
+  const original = '<main data-route="article"><h1>A</h1></main>';
+  const corpus = { digests: { '/article/': sha256(original) } };
+  const document = { status: () => 200, fromServiceWorker: () => true, body: async () => Buffer.from(original) };
+  await assertDocument(document, corpus, '/article/');
+  const substituted = { ...document, body: async () => Buffer.from('<h1>A</h1>') };
+  await assert.rejects(assertDocument(substituted, corpus, '/article/'), /Unexpected navigation body/);
+  await assert.rejects(assertDocument(document, corpus, '/removed/'), /Unexpected navigation body/);
+  await assert.rejects(assertDocument(document, corpus, '/article/', false), assert.AssertionError);
+
+  const site = { removedRequests: 2 };
+  const missing = { status: () => 404, headers: () => ({ 'x-still-removed-request': '2' }), text: async () => 'Not found' };
+  await assertNetworkMiss(missing, site, 1);
+  await assert.rejects(assertNetworkMiss(missing, site, 2), /must reach the server/);
+  await assert.rejects(assertNetworkMiss(missing, { removedRequests: 3 }, 2), assert.AssertionError);
+  await assert.rejects(assertNetworkMiss({ ...missing, text: async () => 'wrong' }, site, 1), assert.AssertionError);
 });
