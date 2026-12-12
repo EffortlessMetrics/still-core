@@ -67,6 +67,7 @@
   "scripts/verify-starter-paths.mjs",
   "scripts/verify-thin-upgrade.mjs",
   "scripts/verify-worker-transitions.mjs",
+  "scripts/verify.mjs",
   "scripts/worker-browser.mjs",
   "scripts/worker-corpus.mjs",
   "scripts/worker-fixture.mjs",

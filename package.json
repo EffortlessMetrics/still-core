@@ -7,11 +7,14 @@
     "starter"
   ],
   "scripts": {
-    "build": "npm run build --workspace starter",
+    "dev": "npm run dev --workspace starter --",
+    "build": "npm run build --workspace starter --",
+    "preview": "npm run preview --workspace starter --",
     "check": "npm run check --workspace starter && node scripts/audit-boundary.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:browser": "playwright test",
     "pack:still": "npm pack --workspace @effortlessmetrics/still --ignore-scripts",
+    "verify": "node scripts/verify.mjs",
     "verify:packed": "node scripts/verify-packed.mjs",
     "verify:contract": "node scripts/verify-minimal-consumer.mjs",
     "verify:workers": "node scripts/verify-worker-transitions.mjs",
