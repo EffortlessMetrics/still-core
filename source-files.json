@@ -84,6 +84,7 @@
   "starter/src/pages/robots.txt.ts",
   "starter/src/pages/sitemap.xml.ts",
   "starter/src/pages/workshops.astro",
+  "starter/src/site.ts",
   "starter/src/styles/starter.css",
   "starter/tsconfig.json",
   "tests/browser/design.spec.ts",
@@ -108,6 +109,7 @@
   "tests/layout-theme.test.mjs",
   "tests/minimal-consumer-contract.test.mjs",
   "tests/serve-thin-upgrade.test.mjs",
+  "tests/starter-routes.test.mjs",
   "tests/upgrade-fixture.test.mjs",
   "tests/verifier-recovery.test.mjs"
 ]
