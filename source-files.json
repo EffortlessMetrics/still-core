@@ -65,6 +65,8 @@
   "scripts/verify-starter-paths.mjs",
   "scripts/verify-thin-upgrade.mjs",
   "scripts/verify-worker-transitions.mjs",
+  "scripts/worker-browser.mjs",
+  "scripts/worker-fixture.mjs",
   "source-files.json",
   "starter/LICENSE",
   "starter/LICENSE-APACHE",
@@ -110,5 +112,6 @@
   "tests/minimal-consumer-contract.test.mjs",
   "tests/serve-thin-upgrade.test.mjs",
   "tests/upgrade-fixture.test.mjs",
-  "tests/verifier-recovery.test.mjs"
+  "tests/verifier-recovery.test.mjs",
+  "tests/worker-transitions.test.mjs"
 ]
