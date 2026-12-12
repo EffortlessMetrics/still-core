@@ -3,6 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { parse } from 'parse5';
 import path from 'node:path';
 import { snapshot, sha256 } from './upgrade-fixture.mjs';
+import { authenticateWorker } from './worker-corpus.mjs';
 
 // Parse without serializing: only actual HTML link attributes are eligible,
 // and every other original byte stays in place.
@@ -74,41 +75,16 @@ export async function compatibleOutput(directory, { worker = false } = {}) {
   if (worker) {
     const receipt = JSON.parse(await readFile(path.join(directory, 'offline-receipt.json'), 'utf8'));
     let program = await readFile(path.join(directory, 'reading-worker.js'), 'utf8');
-    const one = pattern => {
-      const matches = [...program.matchAll(pattern)];
-      assert.equal(matches.length, 1, 'Expected one frozen worker generated field: ' + pattern);
-      return matches[0];
-    };
-    const revision = one(/(?:^|[;\n])(const REVISION=("[a-f0-9]{20}");)/g);
-    const urls = one(/(?:^|[;\n])(const URLS=(\[[^\n]*?\]);)/g);
-    const digests = one(/(?:^|[;\n])(const DIGESTS=(\{[^\n]*?\});)/g);
-    const call = one(/\nOfflineRuntime\.installWorker\(([^\n]+),(\[[^\n]+\]),REVISION,PREFIX\);$/g);
-    assert.equal(receipt.revision, JSON.parse(revision[2]), 'Receipt must identify the emitted worker generation');
-    assert.deepEqual(receipt.urls, JSON.parse(urls[2]));
-    const digestMap = JSON.parse(digests[2]);
-    assert.deepEqual(Object.keys(digestMap), receipt.urls);
-    const entries = JSON.parse(call[2]);
-    assert.deepEqual(entries, Object.entries(digestMap).map(([url, digest]) => ({ url, digest })), 'Runtime entries must equal authenticated diagnostic corpus');
-    assert.equal(receipt.resources, receipt.urls.length);
-    assert.equal(receipt.files, receipt.urls.length);
-    let bytes = 0, largestHtmlBytes = 0;
-    const normalizedEntries = [];
-    for (const url of receipt.urls) {
-      assert(url.startsWith('/') && !url.includes('..') && !url.includes('?') && !url.includes('#'));
-      const relative = url.slice(1) + (url.endsWith('/') ? 'index.html' : '');
-      const body = await readFile(path.join(directory, relative));
-      const digest = sha256(body);
-      assert.equal(digestMap[url], digest, 'Worker digest must authenticate emitted body: ' + url);
-      bytes += body.length;
-      if (relative.endsWith('.html')) largestHtmlBytes = Math.max(largestHtmlBytes, body.length);
-      const compatibleDigest = relative === css[0] ? '__stylesheet_digest__' : relative.endsWith('.html') && !publicFiles.has(relative) ? sha256(normalize(body.toString('utf8'))) : digest;
-      normalizedEntries.push({ url: normalizeUrl(url), digest: compatibleDigest });
-    }
+    const { revision, urls, digests, call, resources } = await authenticateWorker(directory, program, receipt);
+    // Reuse the exact normalized HTML hashes already computed above. Public
+    // assets keep their original bytes in both the page and worker checks.
+    const normalizedEntries = resources.map(({ url, relative, digest }) => ({
+      url: normalizeUrl(url),
+      digest: relative === css[0] ? '__stylesheet_digest__' : result[relative] ?? digest,
+    }));
     normalizedEntries.sort((a, b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
     const normalizedUrls = normalizedEntries.map(entry => entry.url);
     const normalizedDigests = Object.fromEntries(normalizedEntries.map(({ url, digest }) => [url, digest]));
-    assert.equal(receipt.bytes, bytes, 'Receipt byte total must equal emitted corpus');
-    assert.equal(receipt.largestHtmlBytes, largestHtmlBytes);
     program = program.replace(revision[1], () => 'const REVISION="__revision__";')
       .replace(urls[1], () => 'const URLS=' + JSON.stringify(normalizedUrls) + ';')
       .replace(digests[1], () => 'const DIGESTS=' + JSON.stringify(normalizedDigests) + ';')

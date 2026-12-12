@@ -6,10 +6,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.json': 'application/json', '.txt': 'text/plain' };
 
-export function createThinUpgradeServer(directory) {
+export function createOutputHandler(directory) {
   const dist = path.resolve(directory);
   let requests = 0;
-  return createServer(async (request, response) => {
+  return async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1:4390');
       const pathname = decodeURIComponent(url.pathname);
@@ -46,7 +46,11 @@ export function createThinUpgradeServer(directory) {
       response.writeHead(404, { 'Content-Type': 'text/plain' });
       response.end('Not found');
     }
-  });
+  };
+}
+
+export function createThinUpgradeServer(directory) {
+  return createServer(createOutputHandler(directory));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
