@@ -1,5 +1,5 @@
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: 24px; scroll-padding-bottom: 10px; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 body {
   margin: 0;
@@ -470,6 +470,9 @@ h1, h2, h3 { overflow-wrap: anywhere; }
 @media (min-width: 1101px) {
   header { padding-top: 8px; padding-bottom: 8px; }
 }
+
+/* Leave room below the focused action for its outline. */
+html { scroll-padding-bottom: 10px; }
 
 /* Break long labels at the edge of their own card or action. */
 :where(.wrap, .offer, .package-column, .cta) { overflow-wrap: anywhere; }
