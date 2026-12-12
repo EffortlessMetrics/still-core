@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { exportDestination, withExportDirectory } from './export-directory.mjs';
+import { exportDestination, withBuildDirectories, withExportDirectory } from './export-directory.mjs';
 import { withVerificationDirectory } from './reference-recovery.mjs';
 import { json, reviewedPackage, root, run, sha256, snapshot, stillName, verifyArchiveInstall } from './upgrade-fixture.mjs';
 
@@ -34,11 +34,13 @@ async function checkInstallation(consumer) {
   return verified;
 }
 
-async function qualify(consumer, original, assertOwned) {
+async function qualify(consumer, original, { reserve, assertOwned } = {}) {
+  await reserve?.('node_modules');
   run('npm', ['ci', '--no-audit', '--no-fund'], consumer);
   await assertOwned?.();
   const verified = await checkInstallation(consumer);
   for (const command of ['check', 'build']) {
+    await reserve?.(command === 'check' ? '.astro' : 'dist');
     run('npm', ['run', command], consumer);
     await assertOwned?.();
   }
@@ -47,26 +49,6 @@ async function qualify(consumer, original, assertOwned) {
   assert.deepEqual(await snapshot(consumer, { ignoreGenerated: true }), original,
     'Installed checks must preserve the source, notices, receipt, lock and archive');
   return verified;
-}
-
-async function qualifyRelocation(relocated, original, assertOwned) {
-  let failure;
-  try {
-    await qualify(relocated, original, assertOwned);
-  } catch (error) {
-    failure = error;
-  }
-  try {
-    // These generated roots were absent from the verified delivery on entry.
-    for (const name of ['node_modules', 'dist', '.astro']) {
-      await assertOwned();
-      await rm(path.join(relocated, name), { recursive: true, force: true });
-    }
-  } catch (cleanup) {
-    if (failure) throw new AggregateError([failure, cleanup], 'Verification and build output cleanup failed');
-    throw cleanup;
-  }
-  if (failure) throw failure;
 }
 
 const instructions = `# Still standalone starter candidate
@@ -89,7 +71,7 @@ async function exportPortable(consumer, original) {
     }
     await assertOwned();
     assert.deepEqual(await snapshot(relocated), original, 'Exact relocated source before installation');
-    await qualifyRelocation(relocated, original, assertOwned);
+    await withBuildDirectories(relocated, assertOwned, guards => qualify(relocated, original, guards));
     assert.deepEqual(await snapshot(relocated), original, 'Exact portable delivery after qualification');
   }, { retain });
   if (retain) console.log('Portable starter exported. Run npm ci, npm run check and npm run build in its consumer directory.');

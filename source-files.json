@@ -60,6 +60,7 @@
   "scripts/reference-recovery.mjs",
   "scripts/scope-starter-license.mjs",
   "scripts/serve-thin-upgrade.mjs",
+  "scripts/starter-package.mjs",
   "scripts/upgrade-fixture.mjs",
   "scripts/verify-component-types.mjs",
   "scripts/verify-minimal-consumer.mjs",

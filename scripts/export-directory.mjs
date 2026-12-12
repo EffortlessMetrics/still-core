@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, opendir, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, opendir, readdir, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -158,4 +158,45 @@ export async function withExportDirectory(producer, requested, populate, { retai
   } finally {
     await Promise.all([...owned.values()].map(({ handle }) => handle.close()));
   }
+}
+
+// Reserve generated roots just before the command that needs each one. Only
+// directories we created and still own can be discarded as build output.
+export async function withBuildDirectories(consumer, assertConsumer, build) {
+  const outputs = new Map();
+  const failures = [];
+  async function assertOwned() {
+    await assertConsumer();
+    for (const [directory, { identity }] of outputs) await directoryIdentity(directory, identity);
+  }
+  async function reserve(name) {
+    assert(['node_modules', '.astro', 'dist'].includes(name), 'Expected a generated root');
+    await assertOwned();
+    const directory = path.join(consumer, name);
+    await mkdir(directory);
+    outputs.set(directory, { identity: await directoryIdentity(directory), handle: await opendir(directory) });
+  }
+  try {
+    await build({ reserve, assertOwned });
+  } catch (failure) {
+    failures.push(failure);
+  }
+  for (const [directory, { identity, handle }] of outputs) {
+    try {
+      await assertConsumer();
+      await directoryIdentity(directory, identity);
+      const holding = await mkdtemp(path.join(consumer, '.still-output-'));
+      const claimed = path.join(holding, path.basename(directory));
+      await rename(directory, claimed);
+      await directoryIdentity(claimed, identity);
+      await rm(claimed, { recursive: true });
+      await rmdir(holding);
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      await handle.close();
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Verification and build output cleanup failed');
 }

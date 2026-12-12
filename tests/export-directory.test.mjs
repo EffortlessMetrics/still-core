@@ -9,7 +9,7 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exportDestination, withExportDirectory } from '../scripts/export-directory.mjs';
+import { exportDestination, withBuildDirectories, withExportDirectory } from '../scripts/export-directory.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 function intercept(t, object, name, callback) {
@@ -279,4 +279,41 @@ test('cleanup preserves unregistered empty directories as well as files', async 
     throw new Error('export failed');
   }), error => error instanceof AggregateError && /Unexpected export entry/.test(error.errors[1].message));
   assert((await lstat(external)).isDirectory());
+});
+
+for (const kind of ['file', 'link', 'directory']) {
+  test('a generated root replaced with a ' + kind + ' is preserved', async t => {
+    const { root, producer, target } = await paths(t);
+    const external = path.join(root, 'external');
+    await mkdir(external);
+    const replaced = path.join(target, 'consumer/dist');
+    await assert.rejects(withExportDirectory(producer, target, async (_, { createChild, assertOwned }) => {
+      const consumer = await createChild('consumer');
+      await withBuildDirectories(consumer, assertOwned, async ({ reserve }) => {
+        await reserve('dist');
+        await rm(replaced, { recursive: true });
+        if (kind === 'link') await symlink(external, replaced, 'junction');
+        if (kind === 'directory') await mkdir(replaced);
+        await writeFile(kind === 'file' ? replaced : path.join(replaced, 'notes'), 'mine');
+        throw new Error('build failed');
+      });
+    }), error => error instanceof AggregateError && error.errors[0].errors[0].message === 'build failed');
+    assert.equal(await readFile(kind === 'file' ? replaced : path.join(replaced, 'notes'), 'utf8'), 'mine');
+  });
+}
+
+test('an install failure cannot remove a file named dist before the build starts', async t => {
+  const { producer, target } = await paths(t);
+  const file = path.join(target, 'consumer/dist');
+  await assert.rejects(withExportDirectory(producer, target, async (_, { createChild, assertOwned }) => {
+    const consumer = await createChild('consumer');
+    await withBuildDirectories(consumer, assertOwned, async ({ reserve }) => {
+      await reserve('node_modules');
+      await writeFile(path.join(consumer, 'node_modules', 'generated'), 'temporary');
+      await writeFile(file, 'external work');
+      throw new Error('install failed');
+    });
+  }), error => error instanceof AggregateError && error.errors[0].message === 'install failed');
+  assert.equal(await readFile(file, 'utf8'), 'external work');
+  await assert.rejects(lstat(path.join(target, 'consumer/node_modules')), { code: 'ENOENT' });
 });
