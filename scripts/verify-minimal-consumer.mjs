@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, copyFile, cp, rm, realpath } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, copyFile, cp, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { chromium } from '@playwright/test';
 import { assertConsumerUpgradeScope, assertPropRejections, assertReviewedExports, assertHistoricalExports } from './minimal-consumer-contract.mjs';
+import { withVerificationDirectory } from './reference-recovery.mjs';
 import { compatibleOutput } from './compatible-output.mjs';
 import { layoutReferenceOutput } from './layout-runtime-delta.mjs';
 import { themeConfiguration } from './layout-theme-browser.mjs';
@@ -20,8 +21,6 @@ const invalidProps = {
   'service-page': '<Component id={123} />', 'service-columns': '<Component columns={4} />',
   'service-offer': '<Component />', // required headingId
 };
-const temporary = await mkdtemp(path.join(tmpdir(), 'still-minimal-'));
-const consumer = path.join(temporary, 'consumer');
 const source = path.join(root, 'tests/fixtures/minimal-consumer');
 const provenance = await json(path.join(fixture, 'PROVENANCE.json'));
 await authenticateArchive(path.join(fixture, provenance.historicalStill.archive), provenance.historicalStill, 'package/');
@@ -83,7 +82,7 @@ async function dividerContract(browser, base, supportsDividers) {
   return geometry;
 }
 
-async function browserContract(supportsDividers, themeStorageFixed) {
+async function browserContract(consumer, supportsDividers, themeStorageFixed) {
   const dist = path.join(consumer, 'dist');
   const server = createServer(async (request, response) => {
     try {
@@ -132,7 +131,7 @@ async function browserContract(supportsDividers, themeStorageFixed) {
   }
 }
 
-async function qualify(version, archive, expectedFiles, reviewedExports, supportsDividers, themeStorageFixed = false) {
+async function qualify(consumer, version, archive, expectedFiles, reviewedExports, supportsDividers, themeStorageFixed = false) {
   const frozen = await snapshot(consumer, { ignoreGenerated: true });
   run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
   const installed = path.join(consumer, 'node_modules', stillName);
@@ -162,12 +161,13 @@ async function qualify(version, archive, expectedFiles, reviewedExports, support
     console.log(`Rejected invalid props on all ${negativeNames.length} installed components (${version}).`);
   } finally { await rm(negative, { recursive: true, force: true }); }
   run('npm', ['run', 'build'], consumer);
-  const browserReport = await browserContract(supportsDividers, themeStorageFixed);
+  const browserReport = await browserContract(consumer, supportsDividers, themeStorageFixed);
   assert.deepEqual(await snapshot(consumer, { ignoreGenerated: true }), frozen, 'Qualification must preserve consumer source, pins and lock');
   return { version, archiveSha256: sha256(await readFile(archive)), output: await compatibleOutput(path.join(consumer, 'dist')), install: 'passed', exports: 'passed', payload: 'passed', validTypes: 'passed', invalidTypes: 'passed', browserAssetsRuntime: 'passed', dividers: supportsDividers ? 'passed' : 'missing control confirmed', ...browserReport };
 }
 
-try {
+await withVerificationDirectory(path.join(tmpdir(), 'still-minimal-'), async temporary => {
+  const consumer = path.join(temporary, 'consumer');
   await cp(source, consumer, { recursive: true });
   await mkdir(path.join(consumer, 'vendor'));
   const historical = 'vendor/effortlessmetrics-still-0.2.0.tgz';
@@ -180,7 +180,7 @@ try {
   assertHistoricalExports(currentManifest.exports, historicalManifest.exports);
   const components = Object.entries(currentManifest.exports).filter(([, entry]) => (typeof entry === 'string' ? entry : entry.default).endsWith('.astro')).map(([name]) => name.slice(2)).sort();
   assert.deepEqual(Object.keys(invalidProps).sort(), components, 'Every current component requires an explicit invalid-prop case');
-  const baseline = await qualify('0.2.0', path.join(consumer, historical), provenance.historicalStill.files, historicalManifest.exports, false);
+  const baseline = await qualify(consumer, '0.2.0', path.join(consumer, historical), provenance.historicalStill.files, historicalManifest.exports, false);
   const before = await snapshot(consumer, { ignoreGenerated: true });
   const beforeLock = await json(path.join(consumer, 'package-lock.json'));
   const packed = JSON.parse(run('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')], path.join(root, 'packages/still'), process.env, true))[0];
@@ -198,7 +198,7 @@ try {
   const after = await snapshot(consumer, { ignoreGenerated: true });
   assertConsumerUpgradeScope(before, after, current);
   const currentFiles = await hashFiles(path.join(root, 'packages/still'), expected);
-  const candidate = await qualify(packed.version, path.join(consumer, current), currentFiles, currentManifest.exports, true, true);
+  const candidate = await qualify(consumer, packed.version, path.join(consumer, current), currentFiles, currentManifest.exports, true, true);
   const historicalLayout = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Layout.astro']);
   const historicalHeader = execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/src/Header.astro']);
   const reference = await layoutReferenceOutput(consumer, historicalLayout, historicalHeader);
@@ -207,4 +207,4 @@ try {
   assert.deepEqual(candidate.defaultGeometry, baseline.defaultGeometry, 'Default columns, cards, footer, actions and prices remain unchanged');
   for (const report of [baseline, candidate]) { report.defaultGeometrySha256 = sha256(Buffer.from(JSON.stringify(report.defaultGeometry))); delete report.defaultGeometry; }
   console.log(JSON.stringify({ sourceCommit: run('git', ['rev-parse', 'HEAD'], root, process.env, true).trim(), node: process.version, browser: process.env.STILL_BROWSER_EXECUTABLE || 'Playwright bundled Chromium', baseline, candidate, layoutRuntimeDelta: reference.source, headerRuntimeDelta: reference.headerSource, productionOutputRestoration: 'passed', dependencyLockOnlyUpgrade: 'passed', historicalReferenceStylesheetOnlyOutputChange: 'passed', defaultCompositionParity: 'passed' }, null, 2));
-} finally { await rm(temporary, { recursive: true, force: true }); }
+});

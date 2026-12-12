@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { run, snapshot, sha256, stillName } from './upgrade-fixture.mjs';
+import { withReferenceComponents } from './reference-recovery.mjs';
 import { compatibleOutput } from './compatible-output.mjs';
 
 const oldWrite = "localStorage.setItem(document.body.dataset.themeKey || 'site-theme', theme)";
@@ -50,32 +51,19 @@ export async function layoutReferenceOutput(consumer, historical, historicalHead
   const headerSource = assertHeaderRuntimeDelta(candidateHeader, historicalHeader);
   const output = await snapshot(path.join(consumer, 'dist'));
   const consumerSource = await snapshot(consumer, { ignoreGenerated: true });
-  let reference;
-  const failures = [];
-  try {
-    await writeFile(layout, historical);
-    await writeFile(header, historicalHeader);
+  const components = [
+    { name: 'Layout', production: candidate, historical },
+    { name: 'Header', production: candidateHeader, historical: historicalHeader },
+  ];
+  const reference = await withReferenceComponents(src, components, async () => {
     run('npm', ['run', 'build'], consumer);
-    reference = await compatibleOutput(path.join(consumer, 'dist'), options);
-  } catch (error) {
-    failures.push(error);
-  }
-  // Attempt both restores independently even if one write fails.
-  let restoreFailed = false;
-  for (const [file, bytes] of [[layout, candidate], [header, candidateHeader]]) {
-    try { await writeFile(file, bytes); } catch (error) { restoreFailed = true; failures.push(error); }
-  }
-  try {
-    if (restoreFailed) throw new Error('Production rebuild skipped because component restoration failed');
+    return compatibleOutput(path.join(consumer, 'dist'), options);
+  }, async () => {
     run('npm', ['run', 'build'], consumer);
     assert.deepEqual(await readFile(layout), candidate, 'Installed production Layout restored');
     assert.deepEqual(await readFile(header), candidateHeader, 'Installed production Header restored');
     assert.deepEqual(await snapshot(path.join(consumer, 'dist')), output, 'Production output restored byte-for-byte');
     assert.deepEqual(await snapshot(consumer, { ignoreGenerated: true }), consumerSource, 'Reference builds preserve consumer source, pins and lock');
-  } catch (error) {
-    failures.push(error);
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures, 'Reference qualification and production restoration both failed');
+  });
   return { output: reference, source, headerSource };
 }
