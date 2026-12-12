@@ -1,29 +1,19 @@
+import { withExportDirectory } from "./export-directory.mjs";
 import { scopeStarterLicense } from "./scope-starter-license.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const producer = await realpath(fileURLToPath(new URL("../", import.meta.url)));
 assert.match(process.version, /^v24\./, "Use Node 24.19 or newer within major 24");
 assert(Number(process.versions.node.split(".")[1]) >= 19, "Use Node 24.19 or newer");
 assert.equal(process.argv.length, 3, "Usage: node scripts/create-starter.mjs <new-directory>");
-const requested = resolve(process.argv[2]);
-// mkdir below requires an existing parent; resolve that parent's symlinks first.
-const destination = join(await realpath(dirname(requested)), basename(requested));
-const location = relative(producer, destination);
-assert(
-  location.startsWith(`..${sep}`) || isAbsolute(location),
-  "Destination must be outside the producer checkout",
-);
 await import("./audit-boundary.mjs");
-// Refuse an existing destination; never replace another consumer's work.
-await mkdir(destination);
-const created = await lstat(destination);
-try {
-  await mkdir(join(destination, "vendor"));
+await withExportDirectory(producer, process.argv[2], async (destination, { createChild, assertOwned }) => {
+  await createChild("vendor");
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const prefix =
     process.platform === "win32"
@@ -46,6 +36,7 @@ try {
       },
     ),
   )[0];
+  await assertOwned();
   const source = JSON.parse(await readFile(join(producer, "source-files.json"), "utf8"));
   const expected = source
     .filter((file) => file.startsWith("packages/still/"))
@@ -73,6 +64,7 @@ try {
       stdio: "inherit",
     },
   );
+  await assertOwned();
   const sha256 = createHash("sha256")
     .update(await readFile(join(destination, "vendor", packed.filename)))
     .digest("hex");
@@ -99,17 +91,4 @@ try {
       2,
     ),
   );
-} catch (error) {
-  const current = await lstat(destination);
-  assert(
-    !current.isSymbolicLink() && current.dev === created.dev && current.ino === created.ino,
-    "Export destination ownership changed; preserve it for review",
-  );
-  assert.equal(
-    await realpath(destination),
-    destination,
-    "Refuse cleanup outside the exact newly created destination",
-  );
-  await rm(destination, { recursive: true, force: true });
-  throw error;
-}
+});
