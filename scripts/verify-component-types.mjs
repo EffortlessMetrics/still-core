@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import workspace from '../package.json' with { type: 'json' };
 import { mkdtemp, mkdir, cp, readFile, writeFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -37,7 +38,7 @@ try {
   // Exercise npm's stderr logging alongside its machine-readable stdout on every run.
   const pack = run(npm, [...npmPrefix, 'pack', '--loglevel=info', '--ignore-scripts', '--json', '--pack-destination', path.join(consumer, 'vendor')], path.join(root, 'packages/still'));
   const [packed] = JSON.parse(pack.stdout);
-  await writeFile(path.join(consumer, 'package.json'), JSON.stringify({ name: 'still-component-types-consumer', private: true, type: 'module', dependencies: { [name]: 'file:vendor/' + packed.filename, astro: '7.3.5' }, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } }));
+  await writeFile(path.join(consumer, 'package.json'), JSON.stringify({ name: 'still-component-types-consumer', private: true, type: 'module', dependencies: { [name]: 'file:vendor/' + packed.filename, astro: workspace.devDependencies.astro }, overrides: workspace.overrides, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } }));
   run(npm, [...npmPrefix, 'install', '--ignore-scripts', '--no-audit', '--no-fund']);
   const installed = path.join(consumer, 'node_modules', name);
   assert((await realpath(installed)).startsWith((await realpath(consumer)) + path.sep), 'Must use the installed archive, never a producer symlink');

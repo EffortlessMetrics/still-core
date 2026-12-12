@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import workspace from '../package.json' with { type: 'json' };
 import { mkdir, readFile, writeFile, copyFile, cp, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -172,7 +173,7 @@ await withVerificationDirectory(path.join(tmpdir(), 'still-minimal-'), async tem
   await mkdir(path.join(consumer, 'vendor'));
   const historical = 'vendor/effortlessmetrics-still-0.2.0.tgz';
   await copyFile(path.join(fixture, provenance.historicalStill.archive), path.join(consumer, historical));
-  const manifest = { name: 'independent-still-consumer', private: true, type: 'module', license: 'UNLICENSED', scripts: { check: 'astro check', build: 'astro build' }, dependencies: { [stillName]: 'file:' + historical, astro: '7.3.5' }, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } };
+  const manifest = { name: 'independent-still-consumer', private: true, type: 'module', license: 'UNLICENSED', scripts: { check: 'astro check', build: 'astro build' }, dependencies: { [stillName]: 'file:' + historical, astro: workspace.devDependencies.astro }, overrides: workspace.overrides, devDependencies: { '@astrojs/check': '0.9.10', typescript: '6.0.3' } };
   await writeFile(path.join(consumer, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], consumer);
   const historicalManifest = JSON.parse(execFileSync('tar', ['-xOf', path.join(fixture, provenance.historicalStill.archive), 'package/package.json'], { encoding: 'utf8' }));
