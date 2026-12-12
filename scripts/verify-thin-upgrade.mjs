@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, copyFile, cp, rm } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, copyFile, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { authenticateFixture, fixture, root, stillName, sha256, integrity, json, run, hashFiles, snapshot, assertUpgradeScope, verifyInstalled, frozenRelocationFiles } from './upgrade-fixture.mjs';
+import { withVerificationDirectory } from './reference-recovery.mjs';
 import { compatibleOutput } from './compatible-output.mjs';
 import { assertHistoricalExports, assertHistoricalRuntime } from './minimal-consumer-contract.mjs';
 import { assertLayoutRuntimeDelta, assertHeaderRuntimeDelta, layoutReferenceOutput } from './layout-runtime-delta.mjs';
 
 const provenance = await authenticateFixture();
 run(process.execPath, ['scripts/audit-boundary.mjs'], root);
-const temporary = await mkdtemp(path.join(tmpdir(), 'still-thin-upgrade-'));
-try {
+await withVerificationDirectory(path.join(tmpdir(), 'still-thin-upgrade-'), async temporary => {
   const baseline = path.join(temporary, 'baseline');
   const relocated = path.join(temporary, 'relocated');
   const candidate = path.join(temporary, 'candidate');
@@ -128,6 +128,4 @@ try {
   assert.deepEqual(reference.output, await compatibleOutput(path.join(baseline, 'dist'), { worker: true }), 'Feature output changes only stylesheet bytes/URLs and the browser-qualified digest worker');
   assert.notEqual(output['reading-worker.js'], baselineOutput['reading-worker.js'], 'Changed CSS bytes must regenerate the output-digest worker');
   console.log(JSON.stringify({ fixtureSource: provenance.starter.commit, historicalSource: provenance.historicalStill.commit, candidateSource: newDelivery.archives[stillName].sourceCommit, historicalArchiveMatchesAcceptedBusiness: provenance.historicalStill.matchesAcceptedBusinessArchive, reports, changed: ['package.json', 'STARTER-DELIVERY.json', 'package-lock.json'], addedArchive: freshFile, layoutRuntimeDelta: layoutDelta, headerRuntimeDelta: headerDelta, productionOutputRestoration: 'passed', historicalReferenceComponentRuntimeAndExports: 'unchanged', existingCssPrefix: 'unchanged', runtimeFiles: expectedFiles.filter(file => file.endsWith('.astro') || file.endsWith('.css')).length, exports: Object.keys(currentManifest.exports).length, contentStyleGeometry: 'passed', geometrySha256: sha256(await readFile(geometryFile)), frozenRelocationOutputAndWorkerParity: 'passed', historicalReferenceStylesheetAndDigestWorkerChange: 'passed', outputFiles: Object.keys(output).length, outputInventorySha256: sha256(Buffer.from(JSON.stringify(Object.entries(output).sort()))), workerSha256: output['reading-worker.js'], hostedAcceptance: 'not run', publication: 'not performed' }, null, 2));
-} finally {
-  await rm(temporary, { recursive: true, force: true });
-}
+});
