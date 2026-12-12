@@ -171,6 +171,9 @@ test('frozen relocation authenticates its added changelog without current declar
     const record = { sha256: provenance.starter.files[relative], files: {} };
     for (const file of frozenRelocationFiles(provenance)) record.files[file] = sha256(execFileSync('tar', ['-xOf', archive, 'package/' + file]));
     await authenticateArchive(archive, record, 'package/');
+    const historicalCss = execFileSync('tar', ['-xOf', archive, 'package/src/styles.css']);
+    const currentCss = await readFile(new URL('../packages/still/src/styles.css', import.meta.url));
+    assert(currentCss.subarray(0, historicalCss.length).equals(historicalCss), 'Append new rules after the frozen CSS');
     assert.deepEqual(Object.keys(record.files).filter(file => !(file in provenance.historicalStill.files)), ['CHANGELOG.md']);
     assert.equal(Object.keys(record.files).some(file => file.endsWith('.d.ts')), false);
     const missingChangelog = structuredClone(record);
