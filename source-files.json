@@ -53,6 +53,7 @@
   "scripts/create-starter.mjs",
   "scripts/layout-runtime-delta.mjs",
   "scripts/layout-theme-browser.mjs",
+  "scripts/minimal-consumer-browser.mjs",
   "scripts/minimal-consumer-contract.mjs",
   "scripts/reference-recovery.mjs",
   "scripts/scope-starter-license.mjs",
