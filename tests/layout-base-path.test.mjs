@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { parse } from 'parse5';
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +32,10 @@ test('default favicon follows Astro base while explicit favicon paths stay uncha
 test('canonical and card paths stay on the configured site and preserve path case', async t => {
   const project = await mkdtemp(path.join(tmpdir(), 'still-metadata-'));
   t.after(() => rm(project, { recursive: true, force: true }));
-  await symlink(path.join(root, 'node_modules'), path.join(project, 'node_modules'), 'junction');
+  // Astro resolves Layout's virtual script relative to the consumer root.
+  const modules = path.join(project, 'node_modules');
+  await cp(path.join(root, 'packages/still'), path.join(modules, '@effortlessmetrics/still'), { recursive: true });
+  await symlink(path.join(root, 'node_modules/astro'), path.join(modules, 'astro'), 'junction');
   await mkdir(path.join(project, 'src/pages'), { recursive: true });
   const origin = 'https://Docs.Example:8443';
   const base = 'https://docs.example:8443';
