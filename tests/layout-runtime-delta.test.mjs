@@ -23,6 +23,9 @@ test('runtime qualification admits exactly the reviewed Layout deltas', () => {
     candidate.toString().replace("faviconPath = import.meta.env.BASE_URL", "faviconPath = import.meta.env.OTHER_URL"),
     candidate.toString().replace("faviconPath = import.meta.env.BASE_URL.replace(/\\/+$/, '') + '/favicon.svg'", "faviconPath = '/favicon.svg'"),
     candidate.toString().replace("canonicalPath = '/'", "canonicalPath = '/changed/'"),
+    candidate.toString().replace('metadataUrl(imagePath)', 'origin + imagePath'),
+    candidate.toString().replace('metadataUrl(canonicalPath)', 'origin + canonicalPath'),
+    candidate.toString().replace('content={canonicalUrl}', 'content={origin + canonicalPath}'),
     candidate.toString() + '\n',
   ]) assert.throws(() => assertLayoutRuntimeDelta(Buffer.from(replacement), historical), /Only the reviewed/);
   assert.throws(() => assertLayoutRuntimeDelta(candidate, Buffer.concat([historical, historical])), /One historical theme write/);

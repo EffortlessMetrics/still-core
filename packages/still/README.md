@@ -27,6 +27,8 @@ Composition components accept an optional class. Keep the main id consistent wit
 
 The default body type is 22px with 1.65 line height; mobile preserves that reading size. Desktop content width and spacing keep a short home naturally compact without fixed-height clipping. Service columns share heading/description/price rows and stack below 760px. Consumers can override the documented CSS properties `--bg`, `--text`, `--accent`, `--surface`, `--muted`, `--line`, `--field-border`, `--tint` and `--band` in their own stylesheet. Fonts and icon treatments remain consumer choices.
 
+Pass an absolute site origin to Layout. Both `canonicalPath` and `imagePath` are site paths. With or without a leading slash, `Images/OG.png` resolves to `/Images/OG.png` on that site. Repeated leading slashes cannot select another host. Include any deployment prefix in the path. Omitting `imagePath` produces a summary card without an image.
+
 Metadata strings, canonical origin, language, favicon, navigation, copy, service descriptions and prices are consumer inputs. The default favicon is `favicon.svg` under Astro's configured base; an explicit `faviconPath` is used unchanged. Contact, CAPTCHA, delivery, prefetch and offline policy are separate integrations. No site credentials, domains, prices, recipient addresses, fonts or logos are shipped in the package. Code license: MIT OR Apache-2.0, at your option.
 
 Opt in to static service separators with `<ServiceColumns class="service-dividers">`. Desktop gutters are 72px with faint 2px dotted accent separators and transparent ends; at 760px and below they become horizontal. Remove the class to restore plain columns. `ServiceOffer class="offer"` remains available for card composition. No script, animation or filter is required.

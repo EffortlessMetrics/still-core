@@ -9,6 +9,8 @@ const oldWrite = "localStorage.setItem(document.body.dataset.themeKey || 'site-t
 const newWrite = "localStorage.setItem(document.body.dataset.themeKey ?? 'site-theme', theme)";
 const oldFavicon = "faviconPath = '/favicon.svg'";
 const newFavicon = "faviconPath = import.meta.env.BASE_URL.replace(/\\/+$/, '') + '/favicon.svg'";
+const metadataUrls = String.raw`const metadataUrl = (path: string) => new URL(origin.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '')).href;
+const canonicalUrl = metadataUrl(canonicalPath);`;
 const syncMarker = "sync(); preference.addEventListener('change', sync);";
 const restoredSync = "window.addEventListener('pageshow', event => {if (!event.persisted) return; try {const saved = localStorage.getItem(document.body.dataset.themeKey ?? 'site-theme'); if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved; else delete document.documentElement.dataset.theme;} catch {} sync();});";
 
@@ -18,7 +20,17 @@ export function assertLayoutRuntimeDelta(candidate, historical) {
   assert.equal(original.split(oldWrite).length - 1, 1, 'One historical theme write');
   assert.equal(original.split(oldFavicon).length - 1, 1, 'One historical favicon default');
   assert.equal(original.split(syncMarker).length - 1, 1, 'One historical theme sync marker');
-  const expected = Buffer.from(original.replace(oldWrite, newWrite).replace(oldFavicon, newFavicon).replace(syncMarker, syncMarker + '\n' + restoredSync));
+  const propsEnd = ' = Astro.props;';
+  for (const [token, count] of [[propsEnd, 1], ['origin + canonicalPath', 2], ['origin + imagePath', 1]]) {
+    assert.equal(original.split(token).length - 1, count, 'Historical Layout marker: ' + token);
+  }
+  const expected = Buffer.from(original
+    .replace(oldWrite, newWrite)
+    .replace(oldFavicon, newFavicon)
+    .replace(syncMarker, syncMarker + '\n' + restoredSync)
+    .replace(propsEnd, () => propsEnd + '\n' + metadataUrls)
+    .replaceAll('origin + canonicalPath', 'canonicalUrl')
+    .replace('origin + imagePath', 'metadataUrl(imagePath)'));
   assert.deepEqual(candidate, expected, 'Only the reviewed Layout changes are admitted');
   return { historicalSha256: sha256(historical), candidateSha256: sha256(candidate) };
 }
